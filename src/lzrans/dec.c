@@ -1582,7 +1582,9 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
         pthread_mutex_destroy(&P.mu);
         pthread_cond_destroy(&P.cv_work);
         pthread_cond_destroy(&P.cv_main);
-        if (hash) *hash = xxh64_digest(&P.xs);
+        /* on an error the hashers may have covered blocks that were never
+         * fully decoded: the hash is meaningless then (MSan) */
+        if (hash) *hash = r ? 0 : xxh64_digest(&P.xs);
     }
     free(W);
     lzr_dctx_free(me.d);

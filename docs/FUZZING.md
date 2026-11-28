@@ -88,3 +88,6 @@ format or the compressed output):
   (`buf_append`).
 * MSan: the optimal parser read an uninitialized model state at levels that
   do not price it (block type 5 parse); it never reached the output.
+* MSan: after a corrupt block, the pipelined decoder still finalized a
+  checksum over output that was never decoded; the hash is now only
+  computed on success (the result was an error either way).
