@@ -342,6 +342,65 @@ static void test_errors_and_frames(void)
     free(dec);
 }
 
+/* Peak resident memory in MiB (Linux: KiB units). */
+#include <sys/resource.h>
+static long maxrss_mib(void)
+{
+    struct rusage u;
+    getrusage(RUSAGE_SELF, &u);
+    return u.ru_maxrss / 1024;
+}
+
+/* Decompression bombs: a frame without a content size where ~26 bytes
+ * expand to a 256 KiB block. The streaming decoder must keep its buffered
+ * output bounded, and the one-shot decoder must stop at dst_cap instead
+ * of decoding everything first. */
+static void test_bomb(void)
+{
+    const size_t total = (size_t)256 << 20, piece = (size_t)1 << 20;
+    uint8_t *zeros = calloc(1, piece);
+    size_t cap = lzr_compress_bound(total / 64), flen = 0;
+    uint8_t *frame = malloc(cap);
+    lzr_cstream *cs = lzr_cstream_create();
+    CHECK_RC(lzr_cstream_set(cs, LZR_C_LEVEL, 1), LZR_OK);
+    lzr_outbuf out = {frame, cap, 0};
+    int r = 0;
+    for (size_t done = 0; done < total && r >= 0; done += piece) {
+        lzr_inbuf in = {zeros, piece, 0};
+        r = lzr_compress_stream(cs, &out, &in, done + piece == total ? LZR_FINISH : LZR_CONTINUE);
+    }
+    CHECK_RC(r, 0);
+    flen = out.pos;
+    lzr_cstream_free(cs);
+    CHECK(flen < total / 1000);
+
+    long base = maxrss_mib();
+    lzr_dstream *ds = lzr_dstream_create();
+    uint8_t small[4096];
+    lzr_inbuf in = {frame, flen, 0};
+    size_t got = 0;
+    int steps = 0;
+    do {
+        out = (lzr_outbuf){small, sizeof small, 0};
+        r = lzr_decompress_stream(ds, &out, &in);
+        got += out.pos;
+        steps++;
+    } while (r == 0);
+    CHECK_RC(r, LZR_FRAME_END);
+    CHECK(got == total && in.pos == flen);
+    CHECK(maxrss_mib() - base < 64);   /* was ~650 MiB: pending output of 64 KiB of input */
+
+    size_t dlen = 0;
+    CHECK_RC(lzr_decompress(small, sizeof small, &dlen, frame, flen), LZR_ERR_DST_SIZE);
+    lzr_dstream_set(ds, LZR_D_THREADS, 4);
+    lzr_dstream_reset(ds);
+    CHECK_RC(lzr_decompress_ds(ds, small, sizeof small, &dlen, frame, flen, NULL), LZR_ERR_DST_SIZE);
+    CHECK(maxrss_mib() - base < 64);   /* was the whole 256 MiB */
+    lzr_dstream_free(ds);
+    free(frame);
+    free(zeros);
+}
+
 int main(void)
 {
     test_basics();
@@ -350,6 +409,7 @@ int main(void)
     test_threads_segments();
     test_bound();
     test_errors_and_frames();
+    test_bomb();
     if (failures) {
         fprintf(stderr, "test_api: %d check(s) failed\n", failures);
         return 1;
