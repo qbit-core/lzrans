@@ -417,6 +417,82 @@ def test_x86_filter_helps_code():
     assert len(lzrans.compress(data, 11, filter="x86")) < len(lzrans.compress(data, 11))
 
 
+def _samples16(n, seed=5):
+    # a smooth little-endian 16-bit signal with noise (image rows, audio)
+    rnd = random.Random(seed)
+    out, v, dv = bytearray(), 30000, 0
+    while len(out) < n:
+        dv = max(-40, min(40, dv + rnd.randint(-6, 6)))
+        v = (v + dv + rnd.randint(-3, 3)) & 0xFFFF
+        out += v.to_bytes(2, "little")
+    return bytes(out[:n])
+
+
+@pytest.mark.parametrize("level", [-3, 0, 4, 7, 10, 11])
+def test_delta16_filter_roundtrip(level):
+    data = _samples16(3 * BS + 1)                     # odd length: the last byte passes unchanged
+    blob = lzrans.compress(data, level=level, filter="delta16")
+    assert lzrans.frame_info(blob)[2] & lzrans.FLAG_DELTA16
+    assert len(blob) < len(lzrans.compress(data, level=level))
+    assert lzrans.decompress(blob) == data
+    assert lzrans.decompress(blob, threads=3) == data
+    # streaming with odd chunk sizes in both directions gives the same bytes
+    c = lzrans.Compressor(level=level, filter="delta16")
+    rnd = random.Random(2)
+    parts, i = [], 0
+    while i < len(data):
+        j = i + rnd.randint(1, 9001)
+        parts.append(c.compress(data[i:j]))
+        i = j
+    blob2 = b"".join(parts) + c.flush()
+    d = lzrans.Decompressor()
+    out = b"".join(d.decompress(blob2[k:k + 777]) for k in range(0, len(blob2), 777))
+    assert out == data and d.eof
+
+
+@pytest.mark.parametrize("level,threads,segment", [(3, 4, 1 << 20), (10, 4, 1 << 20), (11, 2, 1 << 20), (8, 4, 0)])
+def test_delta16_parallel_decode(level, threads, segment):
+    # segment paths undo each finished segment in content order; the
+    # pipelined path (one segment) undoes the whole output at the end.
+    # Odd content length: the last byte passes unchanged.
+    data = _samples16(5 * (1 << 20) // 2 + 3, 9)
+    blob = lzrans.compress(data, level=level, threads=threads, filter="delta16", segment=segment)
+    for t in (1, 2, 4, 8):
+        assert lzrans.decompress(blob, threads=t) == data
+    bad = bytearray(blob)
+    bad[len(bad) // 2] ^= 0x20
+    for t in (1, 4):
+        with pytest.raises(lzrans.LzransError):
+            lzrans.decompress(bytes(bad), threads=t)
+
+
+@pytest.mark.parametrize("data", [b"", b"\x01", b"\x01\x02", b"\x01\x02\x03", bytes(range(256)) * 50])
+def test_delta16_filter_edge_cases(data):
+    for level in (0, 6, 11):
+        blob = lzrans.compress(data, level=level, filter="delta16")
+        assert lzrans.decompress(blob) == data and lzrans.decompress(blob, threads=2) == data
+
+
+def test_auto_filter_picks_delta16_only_when_it_helps():
+    smooth = _samples16(1 << 20)
+    text = _markov(1 << 20)
+    assert lzrans.frame_info(lzrans.compress(smooth, 6, filter="auto"))[2] & lzrans.FLAG_DELTA16
+    for data in (text, os.urandom(300_000), bytes(1 << 20), _samples16(1000)):   # last: too small to test
+        blob = lzrans.compress(data, 6, filter="auto")
+        assert not lzrans.frame_info(blob)[2] & lzrans.FLAG_DELTA16
+        assert blob == lzrans.compress(data, 6)          # "auto" that picks nothing changes nothing
+    for data in (smooth, text):
+        for level in (-1, 2, 11):
+            for th in (1, 4):
+                blob = lzrans.compress(data, level, threads=th, filter="auto")
+                assert lzrans.decompress(blob, threads=th) == data
+    c = lzrans.Compressor(level=3, filter="auto")       # streaming: decided at the first write
+    blob = c.compress(smooth) + c.flush()
+    assert lzrans.frame_info(blob)[2] & lzrans.FLAG_DELTA16 and lzrans.decompress(blob) == smooth
+    c = lzrans.Compressor(level=3, filter="auto")
+    assert lzrans.decompress(c.flush()) == b""
+
+
 def test_filter_validated():
     with pytest.raises(ValueError):
         lzrans.compress(b"x", filter="arm")

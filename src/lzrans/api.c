@@ -132,7 +132,7 @@ int lzr_cstream_set(lzr_cstream *cs, lzr_cparam param, int64_t v)
         cs->segment = v;
         return LZR_OK;
     case LZR_C_FILTER:
-        if (v != LZR_FILTER_NONE && v != LZR_FILTER_X86) return LZR_ERR_PARAM;
+        if (v < LZR_FILTER_NONE || v > LZR_FILTER_AUTO) return LZR_ERR_PARAM;
         cs->filter = (int)v;
         return LZR_OK;
     case LZR_C_CONTENT_SIZE:
@@ -165,7 +165,7 @@ static int cs_start(lzr_cstream *cs)
 static int cs_whole(const lzr_cstream *cs, size_t avail)
 {
     return cs->fed == 0 && cs->csize >= 0 && (uint64_t)cs->csize == avail && avail < ((size_t)1 << 30) &&
-           cs->level <= 6 && resolve_threads(cs->threads) > 1 && cs->filter == LZR_FILTER_NONE &&
+           cs->level <= 6 && resolve_threads(cs->threads) > 1 && (cs->filter == LZR_FILTER_NONE || cs->filter == LZR_FILTER_AUTO) &&
            (cs_segment(cs) == 0 || (uint64_t)cs->csize <= cs_segment(cs));
 }
 

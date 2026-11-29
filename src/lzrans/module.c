@@ -99,12 +99,17 @@ static int check_level(int level, int wlog)
     return 0;
 }
 
-/* filter: None or "x86" -> LZR_FILTER_*, or -1 with an exception set. */
+/* filter: None, "x86", "delta16" or "auto" -> LZR_FILTER_*, or -1 with an
+ * exception set. */
 static int parse_filter(PyObject *f)
 {
     if (!f || f == Py_None) return LZR_FILTER_NONE;
-    if (PyUnicode_Check(f) && PyUnicode_CompareWithASCIIString(f, "x86") == 0) return LZR_FILTER_X86;
-    PyErr_SetString(PyExc_ValueError, "filter must be None or \"x86\"");
+    if (PyUnicode_Check(f)) {
+        if (PyUnicode_CompareWithASCIIString(f, "x86") == 0) return LZR_FILTER_X86;
+        if (PyUnicode_CompareWithASCIIString(f, "delta16") == 0) return LZR_FILTER_DELTA16;
+        if (PyUnicode_CompareWithASCIIString(f, "auto") == 0) return LZR_FILTER_AUTO;
+    }
+    PyErr_SetString(PyExc_ValueError, "filter must be None, \"x86\", \"delta16\" or \"auto\"");
     return -1;
 }
 
@@ -412,7 +417,9 @@ static PyMethodDef methods[] = {
      "compress(data, level=6, window_log=0, threads=1, filter=None, segment=-1) -> bytes\n"
      "threads: worker threads (0 = auto, up to 4). Levels 7-11 and segment mode: output is identical for any value.\n"
      "segment: reset interval in bytes for parallel decompression (-1 = level default, 0 = none, >= 1 MiB).\n"
-     "filter: None, or \"x86\" for x86/x86-64 machine code (executables, libraries)."},
+     "filter: None; \"x86\" for x86/x86-64 machine code (executables, libraries); \"delta16\" for\n"
+     "16-bit little-endian samples (images, audio); \"auto\": delta16 when a trial on samples of the\n"
+     "input shows a gain, else none."},
     {"decompress", (PyCFunction)(void (*)(void))py_decompress, METH_VARARGS | METH_KEYWORDS,
      "decompress(data, threads=1, max_window_log=27) -> bytes\n"
      "threads: segments decoded in parallel (0 = auto, up to 4). Frames written with segments\n"
@@ -440,6 +447,7 @@ PyMODINIT_FUNC PyInit__lzrans(void)
         PyModule_AddIntConstant(m, "FLAG_ENCRYPTED", LZR_FLAG_ENCRYPTED) < 0 ||
         PyModule_AddIntConstant(m, "FLAG_SIZE", LZR_FLAG_SIZE) < 0 ||
         PyModule_AddIntConstant(m, "FLAG_X86", LZR_FLAG_X86) < 0 ||
+        PyModule_AddIntConstant(m, "FLAG_DELTA16", LZR_FLAG_DELTA16) < 0 ||
         PyModule_AddIntConstant(m, "BLOCK_SIZE", LZR_BLOCK_SIZE) < 0 ||
         PyModule_AddIntConstant(m, "FORMAT_VERSION", LZR_VERSION) < 0) {
         Py_DECREF(m);

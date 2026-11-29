@@ -831,6 +831,83 @@
    ]
   },
   {
+   "file": "enc-delta16-l6.lzr",
+   "expect": "ok",
+   "description": "delta16 filter flag, type 5, odd content length",
+   "size": 30001,
+   "sha256": "08e39171f8e3dbf6f0b0ea35188af3c76101d1b784fe8f3c2ed73c634821b354",
+   "features": [
+    "block5",
+    "flag.delta16",
+    "flag.size",
+    "seq.ll.mode0",
+    "seq.ml.mode0",
+    "seq.of.mode0",
+    "seq.of.new",
+    "seq.of.rep0",
+    "seq.of.rep1",
+    "seq.of.rep2",
+    "t5.lit.mode2",
+    "version7",
+    "wlog18"
+   ]
+  },
+  {
+   "file": "enc-delta16-l11.lzr",
+   "expect": "ok",
+   "description": "delta16 filter flag, type 4",
+   "size": 30000,
+   "sha256": "04a4f592d2057c5873ba1e68f30115dae6a72f35b9bb9193c6e246ca83933d3a",
+   "features": [
+    "block4",
+    "flag.delta16",
+    "flag.size",
+    "t4.len.low",
+    "t4.len.mid",
+    "t4.lit.matched",
+    "t4.lit.plain",
+    "t4.rep",
+    "t4.rep1",
+    "t4.rep2",
+    "t4.repN",
+    "t4.shortrep",
+    "t4.slot.align",
+    "t4.slot.direct",
+    "t4.slot.tree",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
+   "file": "seg-delta16-l3.lzr",
+   "expect": "ok",
+   "description": "delta16 filter flag in segment mode (three segments)",
+   "size": 2097155,
+   "sha256": "15246879ec3b65c7222209a89542141a75a21d964a42b92d6dddd31067280770",
+   "features": [
+    "block.skippable",
+    "block0",
+    "block5",
+    "flag.delta16",
+    "flag.size",
+    "reset",
+    "seek_index",
+    "seq.ll.mode0",
+    "seq.ll.mode2",
+    "seq.ml.mode0",
+    "seq.ml.mode2",
+    "seq.of.mode0",
+    "seq.of.mode2",
+    "seq.of.new",
+    "seq.of.rep0",
+    "seq.of.rep1",
+    "seq.of.rep2",
+    "t5.lit.mode2",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
    "file": "enc-wlog18.lzr",
    "expect": "ok",
    "description": "window_log 18 (smallest window)",
@@ -1320,9 +1397,19 @@
    "description": "flag bit 0 (encryption, reserved)"
   },
   {
-   "file": "bad-flag-bit3.lzr",
+   "file": "bad-flag-bit4.lzr",
    "expect": "unsupported",
-   "description": "unknown flag bit 3"
+   "description": "unknown flag bit 4"
+  },
+  {
+   "file": "bad-flag-x86-delta16.lzr",
+   "expect": "corrupt",
+   "description": "X86 and DELTA16 flags both set"
+  },
+  {
+   "file": "bad-delta16-version6.lzr",
+   "expect": "unsupported",
+   "description": "DELTA16 flag in a version 6 frame (defined for version 7 only)"
   },
   {
    "file": "bad-wlog17.lzr",

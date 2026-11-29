@@ -1,4 +1,4 @@
-.TH LZR 1 "2026-11-28" "lzr 0.15.0" "User Commands"
+.TH LZR 1 "2026-11-29" "lzr 0.16.0" "User Commands"
 .SH NAME
 lzr, unlzr, lzrcat \- compress or decompress .lzr files (LZR 1.0)
 .SH SYNOPSIS
@@ -90,6 +90,15 @@ Match window of 2^\fIN\fR bytes, \fIN\fR = 18..26 (default by level; levels
 .TP
 .B \-\-x86
 Filter x86/x86\-64 CALL instructions first (better ratio on executables).
+.TP
+.B \-\-delta16
+Replace each little\-endian 16\-bit word by its difference from the previous
+one first (better ratio on 16\-bit samples: medical images, audio). Frames
+need a decoder of format 1.1 or later.
+.TP
+.B \-\-auto\-filter
+Use \-\-delta16 when a trial on samples of the input shows a gain of 4% or
+more, else no filter.
 .TP
 .BI \-\-max\-window\-log= N
 Refuse frames whose window is above 2^\fIN\fR bytes (18..31, default 27);

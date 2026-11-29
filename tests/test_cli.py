@@ -62,7 +62,8 @@ def test_pipe_matches_python_streaming(sample, level, threads):
 @pytest.mark.parametrize("threads", [1, 4])
 def test_cli_decodes_python_frames(sample, threads):
     _, d = sample
-    for kw in ({"level": 11}, {"level": 10, "segment": 1 << 20}, {"level": 2, "filter": "x86"}):
+    for kw in ({"level": 11}, {"level": 10, "segment": 1 << 20}, {"level": 2, "filter": "x86"},
+               {"level": 6, "filter": "delta16"}, {"level": 10, "filter": "delta16", "segment": 1 << 20}):
         assert run(["-dc", f"-T{threads}"], stdin=lzrans.compress(d, **kw)) == d
     c = lzrans.Compressor(level=4)
     assert run(["-dc"], stdin=c.compress(d) + c.flush()) == d

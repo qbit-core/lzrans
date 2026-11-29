@@ -50,7 +50,8 @@
 #define LZR_FLAG_ENCRYPTED 0x01u   /* reserved: future AEAD envelope       */
 #define LZR_FLAG_SIZE      0x02u   /* header carries the content size       */
 #define LZR_FLAG_X86       0x04u   /* content passed the x86 filter (x86.h) */
-#define LZR_KNOWN_FLAGS    (LZR_FLAG_SIZE | LZR_FLAG_X86)
+#define LZR_FLAG_DELTA16   0x08u   /* content passed the 16-bit delta filter (filter.h); version 7 */
+#define LZR_KNOWN_FLAGS    (LZR_FLAG_SIZE | LZR_FLAG_X86 | LZR_FLAG_DELTA16)
 #define LZR_BLOCK_HDR      9
 /* LZR_LEVEL_MIN/MAX, LZR_FILTER_*: public header (include/lzr.h) */
 /* Block type byte, frame version >= 7: bit 7 = skippable block (raw_len 0,
@@ -83,9 +84,13 @@ uint64_t lzr_default_segment(int level);
  * identical for any thread count > 1 (and ~0.1% larger than with one).
  * Call before the first write. */
 void lzr_cctx_set_threads(lzr_cctx *c, int threads);
-/* Pre-filter: LZR_FILTER_NONE or LZR_FILTER_X86 (better ratio on x86
- * machine code). Call before the first write. */
+/* Pre-filter: LZR_FILTER_NONE, LZR_FILTER_X86 (x86 machine code),
+ * LZR_FILTER_DELTA16 (16-bit samples) or LZR_FILTER_AUTO (delta16 or none,
+ * chosen from samples of the first write; see lzr_detect_delta16). Call
+ * before the first write. */
 int lzr_cctx_set_filter(lzr_cctx *c, int filter);
+/* 1 if the 16-bit delta filter is expected to shrink src[0..n). */
+int lzr_detect_delta16(const uint8_t *src, size_t n);
 /* Feed input; complete blocks are appended to out. */
 int lzr_cctx_write(lzr_cctx *c, const uint8_t *src, size_t n, lzr_buf *out);
 /* Compress buffered input and write the end block. The context is then done. */

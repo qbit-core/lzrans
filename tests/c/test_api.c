@@ -131,7 +131,8 @@ static void test_basics(void)
     CHECK_RC(lzr_cstream_set(cs, LZR_C_WINDOW_LOG, 27), LZR_ERR_PARAM);
     CHECK_RC(lzr_cstream_set(cs, LZR_C_SEGMENT, 1000), LZR_ERR_PARAM);
     CHECK_RC(lzr_cstream_set(cs, LZR_C_THREADS, 17), LZR_ERR_PARAM);
-    CHECK_RC(lzr_cstream_set(cs, LZR_C_FILTER, 2), LZR_ERR_PARAM);
+    CHECK_RC(lzr_cstream_set(cs, LZR_C_FILTER, LZR_FILTER_AUTO + 1), LZR_ERR_PARAM);
+    CHECK_RC(lzr_cstream_set(cs, LZR_C_FILTER, -1), LZR_ERR_PARAM);
     CHECK_RC(lzr_cstream_set(cs, (lzr_cparam)99, 0), LZR_ERR_PARAM);
     /* parameters are frozen once a frame started */
     uint8_t buf[256];

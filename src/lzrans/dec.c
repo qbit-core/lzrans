@@ -14,7 +14,7 @@
 #include "codes.h"
 #include "xxh64.h"
 #include "arc.h"
-#include "x86.h"
+#include "filter.h"
 #include "huf.h"
 #include "fse.h"
 
@@ -55,8 +55,8 @@ struct lzr_dctx {
     unsigned pbase;        /* type 4: (segment position of the block) & 3   */
     fse_table fse[3];
     seq_dent sq[3][FSE_L];   /* per-block sequence decoding tables */
-    lzr_x86 x86;
-    uint8_t *x86tmp;   /* x86 filter work buffer, NULL = no filter */
+    lzr_filt flt;
+    uint8_t *ftmp;   /* pre-filter work buffer, NULL = no filter */
     /* lzr_decompress_mt workers: the block ending here is decoded without
      * writing past its end (another thread owns the next bytes); no hash */
     const uint8_t *exact_end;
@@ -95,7 +95,7 @@ void lzr_dctx_free(lzr_dctx *d)
     if (!d) return;
     free(d->in.p);
     if (!d->direct) free(d->hist);
-    free(d->x86tmp);
+    free(d->ftmp);
     free(d->lits);
     free(d);
 }
@@ -107,6 +107,8 @@ int lzr_frame_header(const uint8_t *src, size_t n, int *window_log, uint8_t *fla
     if (src[4] < LZR_VERSION_MIN || src[4] > LZR_VERSION) return LZR_ERR_UNSUPPORTED;
     if (flags) *flags = src[5];
     if (src[5] & ~LZR_KNOWN_FLAGS) return LZR_ERR_UNSUPPORTED;
+    if ((src[5] & LZR_FLAG_DELTA16) && src[4] < 7) return LZR_ERR_UNSUPPORTED;   /* a version 7 flag */
+    if ((src[5] & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) == (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) return LZR_ERR_CORRUPT;
     /* window_log: 18..31 (versions 5-6: 18..26) */
     if (src[6] < LZR_WLOG_MIN || src[6] > (src[4] >= 7 ? LZR_WLOG_FMT_MAX : 26) || src[7]) return LZR_ERR_CORRUPT;
     if (window_log) *window_log = src[6];
@@ -688,10 +690,13 @@ static int step(lzr_dctx *d, lzr_buf *out)
         if (r <= 0) return r;
         if (lzr_window_ok(wlog, d->max_wlog)) return LZR_ERR_MEMLIMIT;
         d->version = p[4];
-        if (flags & LZR_FLAG_X86) d->direct = NULL;   /* history must hold filtered bytes */
+        if (flags & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) d->direct = NULL;   /* history must hold filtered bytes */
         if (d->direct) d->wsize = (size_t)1 << wlog;
         else if (init_history(d, wlog)) return LZR_ERR_NOMEM;
-        if ((flags & LZR_FLAG_X86) && !(d->x86tmp = (uint8_t *)malloc(X86_CHUNK + 4))) return LZR_ERR_NOMEM;
+        if (flags & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) {
+            if (!(d->ftmp = (uint8_t *)malloc(X86_CHUNK + 4))) return LZR_ERR_NOMEM;
+            d->flt.kind = (flags & LZR_FLAG_X86) ? FLT_X86 : FLT_DELTA16;
+        }
         d->ipos += (size_t)r;
         d->state = ST_BLOCKS;
         return 1;
@@ -725,9 +730,9 @@ static int step(lzr_dctx *d, lzr_buf *out)
 
     if (type == 2) {
         if (d->content_size >= 0 && (uint64_t)d->content_size != d->total_out) return LZR_ERR_CORRUPT;
-        if (d->x86tmp) {
+        if (d->ftmp) {
             out_ctx s = {d, out};
-            int rr = x86_finish(&d->x86, emit_out, &s);
+            int rr = flt_finish(&d->flt, emit_out, &s);
             if (rr) return rr < 0 ? rr : LZR_ERR_NOMEM;
         }
         d->ipos += LZR_BLOCK_HDR + comp;
@@ -774,7 +779,7 @@ static int step(lzr_dctx *d, lzr_buf *out)
     }
     out_ctx s = {d, out};
     /* history keeps the filtered bytes (matches refer to them) */
-    int r = d->x86tmp ? x86_run(&d->x86, dst, raw, 1, d->x86tmp, emit_out, &s) : emit_out(&s, dst, raw);
+    int r = d->ftmp ? flt_run(&d->flt, dst, raw, 1, d->ftmp, emit_out, &s) : emit_out(&s, dst, raw);
     return r ? (r < 0 ? r : LZR_ERR_NOMEM) : 1;
 }
 
@@ -1625,6 +1630,24 @@ static void *pgroup_thread(void *p)
     return NULL;
 }
 
+/* Hash the decoded stream obase[0, upto) in order (*hashed: bytes hashed
+ * so far). With delta16, each part is turned back into content first
+ * (*done: bytes undone); segments never refer to earlier ones, so a
+ * finished segment can be undone in place. A word that straddles upto
+ * waits for the next call; at the end (upto == total) the odd last byte
+ * is content as it is. */
+static void hash_upto(xxh64_state *xs, uint8_t *obase, int delta, size_t *done, size_t *hashed, size_t upto,
+                      size_t total)
+{
+    size_t h = upto;
+    if (delta) {
+        delta16_undo_upto(obase, done, upto);
+        if (upto < total) h = *done;
+    }
+    if (h > *hashed) xxh64_update(xs, obase + *hashed, h - *hashed);
+    *hashed = h > *hashed ? h : *hashed;
+}
+
 /* Pipelined decoding of a frame with nseg < threads segments into out
  * (reserved here; out->len is not advanced). One segment: the calling
  * thread runs the pipeline. Several: one pipeline per segment, side by
@@ -1632,8 +1655,9 @@ static void *pgroup_thread(void *p)
  * order. Returns LZR_OK, LZR_ERR_CHECKSUM, another LZR_ERR_*, or 1 for
  * the serial decoder. */
 static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, int version, int wlog, int threads,
-                      lzr_buf *out, uint64_t total, size_t endpos)
+                      lzr_buf *out, uint64_t total, size_t endpos, int delta)
 {
+    size_t done = 0, hashed = 0;
     int r = buf_reserve(out, (size_t)total + LZR_SLACK);
     if (r) return r;
     uint8_t *obase = out->p + out->len;
@@ -1641,6 +1665,12 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
     if (nseg == 1) {
         uint64_t h = 0;
         r = pipe_decode(src, n, seg[0].off, seg[0].off + seg[0].len, version, wlog, threads, obase, 0, total, 0, &h);
+        if (!r && delta) {   /* the pipeline hashed the filtered stream: undo, then hash the content */
+            xxh64_state xs;
+            xxh64_init(&xs);
+            hash_upto(&xs, obase, 1, &done, &hashed, (size_t)total, (size_t)total);
+            h = xxh64_digest(&xs);
+        }
         return r ? r : want == (uint32_t)h ? LZR_OK : LZR_ERR_CHECKSUM;
     }
     pgroup g[64];
@@ -1672,7 +1702,7 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
         while (!g[i].done) pthread_cond_wait(&cv, &mu);
         pthread_mutex_unlock(&mu);
         if (g[i].r) { r = g[i].r; break; }   /* the first failing segment in frame order */
-        xxh64_update(&xs, obase + seg[i].coff, (size_t)seg[i].clen);
+        hash_upto(&xs, obase, delta, &done, &hashed, (size_t)(seg[i].coff + seg[i].clen), (size_t)total);
     }
     for (int i = 0; i < started; i++) pthread_join(tid[i], NULL);
     pthread_mutex_destroy(&mu);
@@ -1707,6 +1737,7 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     /* anything unusual goes to the serial decoder, which reports it */
     if (hl > 0 && lzr_window_ok(wlog, max_window_log)) return decompress_serial(src, n, out, max_window_log, consumed);
     if (threads < 2 || hl <= 0 || src[4] < 7 || (flags & LZR_FLAG_X86)) return decompress_serial(src, n, out, max_window_log, consumed);
+    const int delta = (flags & LZR_FLAG_DELTA16) != 0;
 
     pseg *seg = NULL;
     int nseg = 0, cseg = 0, ok = 0, n56 = 0;
@@ -1759,7 +1790,7 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     {
         if (threads > 64) threads = 64;
         if (n56 >= 2 && nseg < threads) {
-            int r = pipe_frame(src, n, seg, nseg, src[4], wlog, threads, out, total, endpos);
+            int r = pipe_frame(src, n, seg, nseg, src[4], wlog, threads, out, total, endpos, delta);
             free(seg);
             if (r == 1) return decompress_serial(src, n, out, max_window_log, consumed);
             if (r == LZR_OK || r == LZR_ERR_CHECKSUM) {
@@ -1800,6 +1831,7 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     /* hash the segments in order while the rest decode */
     xxh64_state xs;
     xxh64_init(&xs);
+    size_t done = 0, hashed = 0;
     r = LZR_OK;
     for (int i = 0; i < nseg && !r; i++) {
         pthread_mutex_lock(&j.mu);
@@ -1810,7 +1842,7 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
             r = st;
             break;
         }
-        xxh64_update(&xs, j.obase + seg[i].coff, (size_t)seg[i].clen);
+        hash_upto(&xs, j.obase, delta, &done, &hashed, (size_t)(seg[i].coff + seg[i].clen), (size_t)total);
     }
     if (r) {   /* stop the others; an earlier segment's error wins */
         pthread_mutex_lock(&j.mu);

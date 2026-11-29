@@ -362,7 +362,7 @@ static int list_fd(const input *src, int header)
     human(wb, sizeof wb, (uint64_t)1 << wlog);
     printf("%6llu %8llu %12s %12s %7.3f %6s  %s%s%s\n", (unsigned long long)frames,
            (unsigned long long)segs, cb, ub, n ? (double)raw / (double)n : 0.0, wb, src->name,
-           (flags & LZR_FRAME_FLAG_X86) ? " [x86]" : "", "");
+           (flags & LZR_FRAME_FLAG_X86) ? " [x86]" : "", (flags & LZR_FRAME_FLAG_DELTA16) ? " [delta16]" : "");
     if (opt.verbose > 0) printf("    format version %d, checksum XXH64 (low 32 bits)\n", ver);
     return 0;
 }
@@ -505,7 +505,7 @@ static void usage(FILE *f)
 {
     fprintf(f,
             "Usage: %s [OPTION]... [FILE]...\n"
-            "Compress or decompress FILEs in the .lzr format (LZR 1.0). With no FILE, or\n"
+            "Compress or decompress FILEs in the .lzr format (LZR 1.1). With no FILE, or\n"
             "when FILE is -, read standard input and write standard output.\n\n"
             "  -z, --compress        compress (default)\n"
             "  -d, --decompress      decompress (also: unlzr, lzrcat)\n"
@@ -523,6 +523,8 @@ static void usage(FILE *f)
             "                        (0 = off, default 48MiB at levels 9-11, else off; >= 1MiB)\n"
             "      --window-log=N    match window 2^N bytes, N = 18..26 (default by level)\n"
             "      --x86             x86/x86-64 CALL filter (executables, libraries)\n"
+            "      --delta16         16-bit little-endian delta filter (images, audio samples)\n"
+            "      --auto-filter     use --delta16 when a trial on samples of the input gains\n"
             "      --max-window-log=N  refuse frames with a window above 2^N (18..31, default %d)\n"
             "  -S, --suffix=.SUF     suffix of compressed files (default .lzr)\n"
             "  -q, --quiet           suppress warnings\n"
@@ -622,9 +624,11 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--quiet")) opt.verbose = -1;
             else if (!strcmp(a, "--verbose")) opt.verbose++;
             else if (!strcmp(a, "--x86")) opt.filter = LZR_FILTER_X86;
+            else if (!strcmp(a, "--delta16")) opt.filter = LZR_FILTER_DELTA16;
+            else if (!strcmp(a, "--auto-filter")) opt.filter = LZR_FILTER_AUTO;
             else if (!strcmp(a, "--help")) { usage(stdout); return 0; }
             else if (!strcmp(a, "--version")) {
-                printf("lzr %s (liblzr %s, format LZR 1.0)\n", lzr_version_string(), lzr_version_string());
+                printf("lzr %s (liblzr %s, format LZR 1.1)\n", lzr_version_string(), lzr_version_string());
                 return 0;
             } else if (!strcmp(a, "--fast")) opt.level = -1;
             else if (!strncmp(a, "--fast=", 7)) {
@@ -670,7 +674,7 @@ int main(int argc, char **argv)
             case 'q': opt.verbose = -1; break;
             case 'v': opt.verbose++; break;
             case 'h': usage(stdout); return 0;
-            case 'V': printf("lzr %s (format LZR 1.0)\n", lzr_version_string()); return 0;
+            case 'V': printf("lzr %s (format LZR 1.1)\n", lzr_version_string()); return 0;
             case 'T':
             case 'S': {
                 const char *v = p[1] ? p + 1 : (i + 1 < argc ? argv[++i] : NULL);

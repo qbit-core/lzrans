@@ -10,7 +10,7 @@ UndefinedBehaviorSanitizer and MemorySanitizer, locally, in GitHub Actions
 | `fuzz_decompress` | any bytes | `lzr_get_frame_info`, `lzr_decompress`, `lzr_decompress_ds` with exact, larger and too small buffers; no memory errors, only documented error codes, the two one-shot decoders agree |
 | `fuzz_decompress_stream` | any bytes | `lzr_decompress_stream` with input and output handed over in random pieces (0 B .. 1 MiB), concatenated frames; the stream decodes a frame **iff** the one-shot decoder does, to the same bytes and frame length; every call with input and room makes progress |
 | `fuzz_decompress_mt` | any bytes | `lzr_decompress_ds` with 2..8 threads (segment-parallel and pipelined decoders) against one thread: same result, same bytes |
-| `fuzz_roundtrip` | 4 parameter bytes + content | level -3..11, window log, x86 filter, threads 1..4, segment mode, pledged size; content sometimes expanded to 2.5 MiB to reach segments and jobs. Streaming compression with random buffer sizes gives the bytes of one-shot compression; the frame fits `lzr_compress_bound`; it decodes back one-shot, streamed and with threads |
+| `fuzz_roundtrip` | 4 parameter bytes + content | level -3..11, window log, x86 or delta16 filter, threads 1..4, segment mode, pledged size; content sometimes expanded to 2.5 MiB to reach segments and jobs. Streaming compression with random buffer sizes gives the bytes of one-shot compression; the frame fits `lzr_compress_bound`; it decodes back one-shot, streamed and with threads |
 
 Sizes and thread counts that are not in the fuzzed bytes come from a PRNG
 seeded by a hash of the input, so a crashing input always reproduces.

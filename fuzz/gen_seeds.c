@@ -79,7 +79,7 @@ int main(int argc, char **argv)
             size_t n = sizes[si];
             int kind = (level + si) % 5;
             gen(src, n, kind);
-            int filter = kind == 3 ? LZR_FILTER_X86 : LZR_FILTER_NONE;
+            int filter = kind == 3 ? LZR_FILTER_X86 : kind == 4 && (level & 1) ? LZR_FILTER_DELTA16 : LZR_FILTER_NONE;
             size_t len = frame(dst, lzr_compress_bound(maxn) * 2, src, n, level, filter, -1, si & 1);
             snprintf(name, sizeof name, "d-l%d-n%zu-k%d.lzr", level, n, kind);
             put(dir, name, dst, len);
