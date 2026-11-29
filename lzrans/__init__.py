@@ -22,6 +22,7 @@ from ._lzrans import (
     Compressor,
     Decompressor,
     FORMAT_VERSION,
+    __version__,
     ChecksumError,
     LzransError,
     compress,
@@ -35,4 +36,3 @@ __all__ = [
     "LzransError", "ChecksumError",
     "BLOCK_SIZE", "FLAG_ENCRYPTED", "FLAG_SIZE", "FLAG_X86", "FLAG_DELTA16", "FLAG_CHUNKED", "FORMAT_VERSION",
 ]
-__version__ = "0.4.0.dev0"

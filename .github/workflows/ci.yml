@@ -1,0 +1,47 @@
+# Tests on every push and pull request: Python package (pytest), liblzr + lzr CLI
+# (make check on Linux, CMake + ctest on macOS) and the CLI-vs-Python byte identity test.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build and test liblzr + lzr (make check)
+        run: make -j4 check
+      - name: Python package
+        run: |
+          pip install -e .[test]
+          LZR_CLI=build/c/lzr pytest -q -p no:cacheprovider
+  macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: liblzr + lzr (CMake, ctest)
+        run: |
+          cmake -B build/cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake -j4
+          ctest --test-dir build/cmake --output-on-failure
+      - name: Python package
+        run: |
+          pip install -e .[test]
+          LZR_CLI=build/cmake/lzr pytest -q -p no:cacheprovider

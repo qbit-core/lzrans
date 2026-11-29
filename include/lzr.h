@@ -36,14 +36,14 @@ extern "C" {
 #endif
 
 /* ---- versions ---- */
-#define LZR_LIB_VERSION_MAJOR 0
-#define LZR_LIB_VERSION_MINOR 17
+#define LZR_LIB_VERSION_MAJOR 1
+#define LZR_LIB_VERSION_MINOR 0
 #define LZR_LIB_VERSION_PATCH 0
 #define LZR_LIB_VERSION_NUMBER (LZR_LIB_VERSION_MAJOR * 10000 + LZR_LIB_VERSION_MINOR * 100 + LZR_LIB_VERSION_PATCH)
 #define LZR_FORMAT_VERSION 7          /* frames written: LZR 1.2 (1.1 plus block type 7) */
 
 LZR_API unsigned lzr_version_number(void);     /* LZR_LIB_VERSION_NUMBER of the linked library */
-LZR_API const char *lzr_version_string(void);  /* e.g. "0.17.0" */
+LZR_API const char *lzr_version_string(void);  /* e.g. "1.0.0" */
 
 /* ---- error codes ---- */
 enum {
