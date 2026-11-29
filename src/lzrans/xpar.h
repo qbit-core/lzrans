@@ -22,6 +22,7 @@ typedef struct {
     tok_model m;
     arc_p unk[0x300];
     arc_p unkl[8][0x300];
+    arc_p alit[8][0x300];
     unsigned lastlit;
     uint8_t *known;   /* bitmap over absolute positions */
     size_t cur;       /* current chunk start */
@@ -29,10 +30,10 @@ typedef struct {
 } xvar;
 
 static xvar xv[] = {
-    {0, 'N'}, {0, 'B'},
-    {(size_t)8 << 20, 'L'}, {(size_t)16 << 20, 'L'},
-    {(size_t)8 << 20, 'M'}, {(size_t)16 << 20, 'M'},
-    {(size_t)8 << 20, 'L', 4}, {(size_t)8 << 20, 'M', 4}, {(size_t)4 << 20, 'M', 4},
+    {0, 'N'},
+    {(size_t)16 << 20, 'M'},
+    {(size_t)16 << 20, 'P'}, {(size_t)16 << 20, 'Q'}, {(size_t)16 << 20, 'R'},
+    {(size_t)32 << 20, 'P'},
 };
 #define XNV (sizeof(xv) / sizeof(xv[0]))
 static uint64_t x_real, x_in;
@@ -65,6 +66,7 @@ static void x_code(const uint8_t *buf, size_t bs, size_t be, size_t abs0, const 
             tok_model_init(&xv[i].m);
             for (int k = 0; k < 0x300; k++) xv[i].unk[k] = ARC_ONE / 2;
             for (int k = 0; k < 8 * 0x300; k++) ((arc_p *)xv[i].unkl)[k] = ARC_ONE / 2;
+            for (int k = 0; k < 8 * 0x300; k++) ((arc_p *)xv[i].alit)[k] = ARC_ONE / 2;
             if (xv[i].mode != 'N' && xv[i].mode != 'B') xv[i].known = (uint8_t *)calloc((size_t)1 << 28, 1);   /* 2 GiB of positions */
         }
         x_scr = (uint8_t *)malloc((size_t)64 << 20);
@@ -108,6 +110,7 @@ static void x_code(const uint8_t *buf, size_t bs, size_t be, size_t abs0, const 
                     m->state = st;
                     for (int k = 0; k < 0x300; k++) v->unk[k] = ARC_ONE / 2;
                     for (int k = 0; k < 8 * 0x300; k++) ((arc_p *)v->unkl)[k] = ARC_ONE / 2;
+                    for (int k = 0; k < 8 * 0x300; k++) ((arc_p *)v->alit)[k] = ARC_ONE / 2;
                     v->lastlit = 0;
                 }
                 unsigned s = m->state, ps = (unsigned)(p - bs) & 3;
@@ -125,6 +128,12 @@ static void x_code(const uint8_t *buf, size_t bs, size_t be, size_t abs0, const 
                 unsigned prev = p ? buf[p - 1] : 0;
                 arc_p *probs = kprev ? m->lit[prev >> 5] : (v->mode == 'U' ? v->unk : v->mode == 'L' ? v->unkl[v->lastlit >> 5] : m->lit[0]);
                 if (v->mode == 'M') probs = kprev ? (s >= 7 && !kmb ? v->unkl[prev >> 5] : m->lit[prev >> 5]) : v->unkl[v->lastlit >> 5];
+                /* P: known prev: s>=7 -> alit, else lit; unknown prev -> unkl[last] */
+                if (v->mode == 'P') probs = kprev ? (s >= 7 ? v->alit[prev >> 5] : m->lit[prev >> 5]) : v->unkl[v->lastlit >> 5];
+                /* Q: like P, but s>=7 with unknown match byte -> unkl[prev] */
+                if (v->mode == 'Q') probs = kprev ? (s >= 7 ? (kmb ? v->alit[prev >> 5] : v->unkl[prev >> 5]) : m->lit[prev >> 5]) : v->unkl[v->lastlit >> 5];
+                /* R: like P, unknown prev & s>=7 & unknown mb -> alit[last] (share) */
+                if (v->mode == 'R') probs = kprev ? (s >= 7 ? v->alit[prev >> 5] : m->lit[prev >> 5]) : (s >= 7 && !kmb ? v->unkl[v->lastlit >> 5] : v->alit[v->lastlit >> 5]);
                 if (v->mode == 'B') probs = s >= 7 ? v->unkl[prev >> 5] : m->lit[prev >> 5];
                 if (v->mode == 'F') {
                     unsigned cx = (kprev ? prev : v->lastlit) >> 5;

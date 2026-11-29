@@ -10,13 +10,20 @@
  *
  *   block header: type u8 | raw_len u32 | comp_len u32 | payload[comp_len]
  *     type byte: bit 7 skippable (raw_len 0, payload ignored), else bits
- *     0-5 the type and bit 6 a reset point; types 7-63 unsupported
+ *     0-5 the type and bit 6 a reset point; types 8-63 unsupported
  *     type 0  stored:      payload = raw_len bytes
  *     type 2  end:         raw_len = 0, payload = low 32 bits of the XXH64
  *                          (seed 0) of all content (u32)
  *     type 4  token coding (level 11): one adaptive range-coded stream of
  *                          literal / match tokens (arc.h); its model, state
  *                          and the repeat offsets carry over between blocks
+ *     type 7  chunked tokens (level 11, flag CHUNKED, FORMAT 1.2): type 4
+ *                          coding whose model restarts at each chunk (16
+ *                          MiB by default; the chunk start block carries
+ *                          the state and repeat offsets) and whose literal
+ *                          contexts use only bytes "known" inside the chunk,
+ *                          so chunks entropy-decode in parallel while
+ *                          matches still reach the whole window (arc.h)
  *     type 5  fast (levels -3..10): nseq u32 | nlit u32 | literal section
  *                          (huf.h: 4 Huffman streams) | if nseq: ll/ml/of
  *                          table modes + one backward tANS bit stream of
@@ -51,7 +58,12 @@
 #define LZR_FLAG_SIZE      0x02u   /* header carries the content size       */
 #define LZR_FLAG_X86       0x04u   /* content passed the x86 filter (x86.h) */
 #define LZR_FLAG_DELTA16   0x08u   /* content passed the 16-bit delta filter (filter.h); version 7 */
-#define LZR_KNOWN_FLAGS    (LZR_FLAG_SIZE | LZR_FLAG_X86 | LZR_FLAG_DELTA16)
+#define LZR_FLAG_CHUNKED   0x10u   /* frame may use block type 7 (FORMAT 1.2); version 7 */
+#define LZR_KNOWN_FLAGS    (LZR_FLAG_SIZE | LZR_FLAG_X86 | LZR_FLAG_DELTA16 | LZR_FLAG_CHUNKED)
+/* Block type 7 (chunked tokens): a chunk decodes to at most this many
+ * bytes, counted from its first byte to the end of its last type 7 block. */
+#define LZR_T7_CHUNK_MAX   ((size_t)1 << 25)
+#define LZR_T7_HDR         14   /* chunk start: flag, state, rep[0..2] u32 */
 #define LZR_BLOCK_HDR      9
 /* LZR_LEVEL_MIN/MAX, LZR_FILTER_*: public header (include/lzr.h) */
 /* Block type byte, frame version >= 7: bit 7 = skippable block (raw_len 0,
@@ -84,6 +96,13 @@ uint64_t lzr_default_segment(int level);
  * identical for any thread count > 1 (and ~0.1% larger than with one).
  * Call before the first write. */
 void lzr_cctx_set_threads(lzr_cctx *c, int threads);
+/* Level 11: chunk size of block type 7 (FORMAT.md 7.7), LZR_T7_CHUNK_MIN..
+ * LZR_T7_CHUNK_MAX, or 0 for block type 4 (frames a 1.0/1.1 decoder reads;
+ * decodes on one thread). Default LZR_T7_CHUNK_DEFAULT. Other levels: no
+ * effect. Before the first write; LZR_ERR_PARAM if out of range. */
+int lzr_cctx_set_chunk(lzr_cctx *c, uint64_t chunk);
+#define LZR_T7_CHUNK_MIN     ((uint64_t)1 << 20)
+#define LZR_T7_CHUNK_DEFAULT ((uint64_t)16 << 20)
 /* Pre-filter: LZR_FILTER_NONE, LZR_FILTER_X86 (x86 machine code),
  * LZR_FILTER_DELTA16 (16-bit samples) or LZR_FILTER_AUTO (delta16 or none,
  * chosen from samples of the first write; see lzr_detect_delta16). Call
