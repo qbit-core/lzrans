@@ -53,6 +53,21 @@ static inline uint32_t rd32le(const uint8_t *p) {
 static inline void wr64le(uint8_t *p, uint64_t v) { wr32le(p, (uint32_t)v); wr32le(p + 4, (uint32_t)(v >> 32)); }
 static inline uint64_t rd64le(const uint8_t *p) { return (uint64_t)rd32le(p) | ((uint64_t)rd32le(p + 4) << 32); }
 
+/* Worker threads get explicit 8 MiB stacks: musl's default (128 KiB) is too
+ * small for the encoder's stack frames, and glibc's follows ulimit -s. */
+#if !defined(_WIN32)
+#include <pthread.h>
+static inline int lzr_pthread_create(pthread_t *t, void *(*fn)(void *), void *arg)
+{
+    pthread_attr_t a;
+    if (pthread_attr_init(&a)) return -1;
+    pthread_attr_setstacksize(&a, (size_t)8 << 20);
+    int r = pthread_create(t, &a, fn, arg);
+    pthread_attr_destroy(&a);
+    return r;
+}
+#endif
+
 /* Large tables (match-finder trees, windows) are accessed randomly; on
  * Linux, back them with transparent huge pages to cut TLB misses. */
 #if defined(__linux__)

@@ -7,8 +7,8 @@ CPython native extension.
 **Goal:** levels 1-10 match zstd in ratio and speed (level 10: zstd -19);
 level 11 beats xz -9 in ratio; level 0 is a zstd -3 class fast level,
 levels -1..-3 are faster still (zstd -1 class ratio). Streaming throughout.
-Status: v0.17 phase 21, format 1.0 (see Roadmap). Levels 7-11 were renumbered in v0.14:
-the old levels 7, 8, 9 are now 9, 10, 11.
+Status: 1.0.0 release candidate, frame format LZR 1.2 (see Roadmap, CHANGELOG.md).
+Levels 7-11 were renumbered in v0.14: the old levels 7, 8, 9 are now 9, 10, 11.
 
 ```python
 import lzrans
@@ -30,6 +30,15 @@ for chunk in compressed_chunks:
     sink.write(d.decompress(chunk))
 assert d.eof
 ```
+
+## Install
+
+```sh
+pip install lzrans          # binary wheels: Linux and macOS, x86-64 and arm64, Python 3.10-3.14
+```
+
+Source builds, liblzr and the CLI: [docs/INSTALL.md](docs/INSTALL.md). Releases:
+[docs/RELEASE.md](docs/RELEASE.md).
 
 ## Build and test
 
@@ -169,3 +178,4 @@ are rejected for now.
 | P20 | Parallel decompression: segment mode (reset points every 48 MiB by default at levels 9-11, `segment=` for any level) + seek index (skippable block 0x80, FORMAT.md 12.3) + `decompress(threads=N)`. Silesia L11: ratio -0.38% (still +0.6% vs xz -9), 4-thread decode 3.4x xz -9; L10 at zstd -19 ratio decodes 1.9x faster with 4 threads. enwik8 loses 1-2.6% (long-range repeats). Unsegmented output and 1-thread decode unchanged | done |
 | P21 | Pipelined parallel decoding of one segment (format and output unchanged): `decompress(threads=N)` runs the type 5/6 entropy stage on worker threads ahead of the in-order block execution, and segments fewer than threads each get a pipeline. 4 threads vs 1 (v0.13): Silesia L8 2.5x, L10 2.3x (1325 MB/s, 1.6x zstd -19 at +0.4% ratio); enwik8 L10 unsegmented 2.8x (1140 MB/s, 1.8x zstd -19 at +5.1%), L10 default segments 2.1x. Single thread: sequences decoded 256 at a time before execution at windows >= 8 MB and for type 6 (enwik8 L10 1.37x, L6 1.16x, Silesia 1.03-1.05x). Level 11 (type 4) unchanged | done |
 | P25 | Parallel decoding of level 11 without segment resets: block type 7 (format 1.2, frame flag CHUNKED), 16 MiB chunks by default (`chunk=`), level 11 no longer segmented by default. Silesia L11 4.388 (-0.08% vs type 4, +0.9% vs xz -9; 48 MiB segments were -0.38%), 4-thread decode 2.9x xz -9; enwik8 -0.57% vs type 4 (segments -2.5%), 4-thread decode 1.95x xz -9. 1-thread compress and decode about 5-7% slower | done |
+| 1.0 | Release: one version (1.0.0) for package, liblzr and CLI; wheels for Linux and macOS (cibuildwheel), CI, LICENSE, CHANGELOG, docs/INSTALL.md and docs/RELEASE.md; Windows support next | in progress |

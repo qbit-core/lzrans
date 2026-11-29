@@ -482,7 +482,7 @@ static int gather(lzr_cctx *c, mcache *st, size_t bs, size_t be, size_t lim_end)
     pthread_t tid[LZR_MAX_THREADS];
     unsigned started = 0;
     for (unsigned t = 1; t < T; t++) {
-        if (pthread_create(&tid[t], NULL, gather_worker, &jobs[t]) != 0) break;
+        if (lzr_pthread_create(&tid[t], gather_worker, &jobs[t]) != 0) break;
         started = t;
     }
     gather_worker(&jobs[0]);
@@ -989,7 +989,7 @@ size_t opt_parse_block(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
         st->pend_be = be + LZR_BLOCK_SIZE;
         st->pend_lim = gather_limit(c, st->pend_be);   /* read here: c->end changes */
         st->pend_err = 0;
-        if (pthread_create(&st->pend_tid, NULL, gather_async, st) == 0) st->pending = 1;
+        if (lzr_pthread_create(&st->pend_tid, gather_async, st) == 0) st->pending = 1;
     }
 #endif
     if (!(c->lp.lite & OPT_LITE_NOSHORT)) short_matches(c, st, bs, be);

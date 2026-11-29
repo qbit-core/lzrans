@@ -1403,7 +1403,7 @@ static void batch_add_in(lzr_cctx *c, const uint8_t *buf, size_t span, size_t js
         b->nthr = 1;
         for (int t = 1; t < c->threads; t++) {
             b->arg[t].b = b; b->arg[t].w = c->wk[t]; b->arg[t].outs = c->wout;
-            if (pthread_create(&b->tid[t], NULL, batch_thread, &b->arg[t]) != 0) break;
+            if (lzr_pthread_create(&b->tid[t], batch_thread, &b->arg[t]) != 0) break;
             b->nthr = t + 1;
         }
     }
@@ -1797,7 +1797,7 @@ static int seg_batch(lzr_cctx *c, const uint8_t *src, size_t len, lzr_buf *out)
     int started = 0;
     pthread_mutex_init(&j.mu, NULL);
     for (int t = 1; t < nt; t++)
-        if (pthread_create(&tid[started], NULL, seg_thread, &j) == 0) started++;
+        if (lzr_pthread_create(&tid[started], seg_thread, &j) == 0) started++;
     seg_thread(&j);
     for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
     pthread_mutex_destroy(&j.mu);

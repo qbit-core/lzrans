@@ -14,6 +14,11 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include "core.h"
+
+/* Package version = liblzr version (include/lzr.h), the single source; setup.py reads the same macros. */
+#define LZR_PY_STR_(x) #x
+#define LZR_PY_STR(x) LZR_PY_STR_(x)
+#define LZR_PY_VERSION LZR_PY_STR(LZR_LIB_VERSION_MAJOR) "." LZR_PY_STR(LZR_LIB_VERSION_MINOR) "." LZR_PY_STR(LZR_LIB_VERSION_PATCH)
 #include "crc32.h"
 
 static PyObject *LzrError, *LzrChecksumError;
@@ -465,7 +470,8 @@ PyMODINIT_FUNC PyInit__lzrans(void)
         PyModule_AddIntConstant(m, "FLAG_DELTA16", LZR_FLAG_DELTA16) < 0 ||
         PyModule_AddIntConstant(m, "FLAG_CHUNKED", LZR_FLAG_CHUNKED) < 0 ||
         PyModule_AddIntConstant(m, "BLOCK_SIZE", LZR_BLOCK_SIZE) < 0 ||
-        PyModule_AddIntConstant(m, "FORMAT_VERSION", LZR_VERSION) < 0) {
+        PyModule_AddIntConstant(m, "FORMAT_VERSION", LZR_VERSION) < 0 ||
+        PyModule_AddStringConstant(m, "__version__", LZR_PY_VERSION) < 0) {
         Py_DECREF(m);
         return NULL;
     }

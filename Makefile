@@ -22,7 +22,7 @@ WARN    = -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers
 ALL_CFLAGS = -std=gnu11 $(WARN) $(CFLAGS) -Iinclude -pthread
 LDLIBS  = -lm -pthread
 
-VERSION := $(shell sed -n 's/^\#define LZR_LIB_VERSION_\(MAJOR\|MINOR\|PATCH\) *\([0-9]*\).*/\2/p' include/lzr.h | paste -sd.)
+VERSION := $(shell sed -nE 's/^\#define LZR_LIB_VERSION_(MAJOR|MINOR|PATCH) +([0-9]+).*/\2/p' include/lzr.h | paste -sd. -)
 MAJOR   := $(firstword $(subst ., ,$(VERSION)))
 
 UNAME_S := $(shell uname -s)

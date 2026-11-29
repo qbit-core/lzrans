@@ -1,0 +1,87 @@
+# Wheels + sdist (cibuildwheel; configuration in pyproject.toml [tool.cibuildwheel]).
+#   pull requests touching build files, manual runs: build and test only (artifacts kept 14 days)
+#   tag push v*: also publish to PyPI (trusted publishing, "pypi" environment) and make a
+#                draft GitHub release with the wheels.  Nothing is published without a tag.
+# docs/RELEASE.md describes the release procedure.
+name: Wheels
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "setup.py"
+      - "pyproject.toml"
+      - "MANIFEST.in"
+      - "src/lzrans/**"
+      - "include/**"
+      - "lzrans/**"
+      - ".github/workflows/wheels.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  wheels:
+    name: wheels ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # ubuntu: manylinux + musllinux x86_64; ubuntu-arm: aarch64 (native runner);
+        # macos-14: arm64 + x86_64
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pypa/cibuildwheel@v3.1.4
+        with:
+          output-dir: wheelhouse
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.os }}
+          path: wheelhouse/*.whl
+          retention-days: 14
+  sdist:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build sdist and test an install from it
+        run: |
+          python -m pip install build
+          python -m build --sdist -o dist .
+          python -m pip install dist/*.tar.gz pytest
+          cd tests && python -m pytest -q -x -p no:cacheprovider .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          retention-days: 14
+  publish:
+    # Runs only for a pushed tag v*; the "pypi" environment can require a manual approval.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [wheels, sdist]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/lzrans
+    permissions:
+      id-token: write      # PyPI trusted publishing, no API token stored
+      contents: write      # draft GitHub release
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check tag matches package version
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          ls dist/lzrans-"$v".tar.gz
+      - uses: pypa/gh-action-pypi-publish@release/v1
+      - name: Draft GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "lzrans $GITHUB_REF_NAME" --notes "See CHANGELOG.md."

@@ -1755,7 +1755,7 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
             W[t].P = &P;
             W[t].w.d = lzr_dctx_new();   /* NULL: the worker only hashes */
             if (W[t].w.d) W[t].w.d->version = version;
-            if (pthread_create(&tid[started], NULL, pipe_thread, &W[t]) == 0) started++;
+            if (lzr_pthread_create(&tid[started], pipe_thread, &W[t]) == 0) started++;
             else { lzr_dctx_free(W[t].w.d); W[t].w.d = NULL; }
         }
         for (int i = 0; i < nb && !r; i++) {
@@ -1910,7 +1910,7 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
         q->exact = i + 1 < nseg;
         q->obase = obase; q->coff = seg[i].coff; q->clen = seg[i].clen;
         q->mu = &mu; q->cv = &cv;
-        if (pthread_create(&tid[i], NULL, pgroup_thread, q) != 0) break;
+        if (lzr_pthread_create(&tid[i], pgroup_thread, q) != 0) break;
         started++;
     }
     for (int i = started; i < nseg; i++) pgroup_thread(&g[i]);   /* could not start a thread */
@@ -2113,7 +2113,7 @@ static int t7_frame(const uint8_t *src, size_t n, size_t pos, int wlog, int thre
         int nt = threads < (int)nu ? threads : (int)nu, started = 0;
         pthread_t tid[64];
         for (int t = 1; t < nt && t < 64; t++)
-            if (pthread_create(&tid[started], NULL, t7_thread, &J) == 0) started++;
+            if (lzr_pthread_create(&tid[started], t7_thread, &J) == 0) started++;
         t7_thread(&J);
         for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
         pthread_mutex_destroy(&J.mu);
@@ -2271,7 +2271,7 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     pthread_t tid[64];
     if (nt > 64) nt = 64;
     for (int t = 0; t < nt; t++)
-        if (pthread_create(&tid[started], NULL, pdec_thread, &j) == 0) started++;
+        if (lzr_pthread_create(&tid[started], pdec_thread, &j) == 0) started++;
     if (!started) pdec_thread(&j);
 
     /* hash the segments in order while the rest decode */
