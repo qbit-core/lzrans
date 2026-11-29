@@ -37,7 +37,8 @@ static struct {
     int level, threads, wlog, filter, maxw;
     int64_t segment;
     const char *suffix;
-} opt = {M_COMPRESS, 0, 0, 0, 0, LZR_LEVEL_DEFAULT, 1, 0, LZR_FILTER_NONE, LZR_MAX_WINDOW_LOG_DEFAULT, -1, ".lzr"};
+    int64_t chunk;
+} opt = {M_COMPRESS, 0, 0, 0, 0, LZR_LEVEL_DEFAULT, 1, 0, LZR_FILTER_NONE, LZR_MAX_WINDOW_LOG_DEFAULT, -1, ".lzr", -1};
 
 static const char *prog = "lzr";
 static int status = 0;                        /* exit status */
@@ -138,7 +139,8 @@ static int compress_fd(const input *src, int ofd, counts *ct, const char *oname)
     if (!cs || !obuf) { err(src->name, "out of memory"); goto done; }
     if ((r = lzr_cstream_set(cs, LZR_C_LEVEL, opt.level)) || (r = lzr_cstream_set(cs, LZR_C_THREADS, opt.threads)) ||
         (r = lzr_cstream_set(cs, LZR_C_WINDOW_LOG, opt.wlog)) || (r = lzr_cstream_set(cs, LZR_C_SEGMENT, opt.segment)) ||
-        (r = lzr_cstream_set(cs, LZR_C_FILTER, opt.filter)) || (r = lzr_cstream_set(cs, LZR_C_CONTENT_SIZE, src->size))) {
+        (r = lzr_cstream_set(cs, LZR_C_FILTER, opt.filter)) || (r = lzr_cstream_set(cs, LZR_C_CONTENT_SIZE, src->size)) ||
+        (r = lzr_cstream_set(cs, LZR_C_CHUNK, opt.chunk))) {
         err(src->name, "%s", lzr_error_string(r));
         goto done;
     }
@@ -505,7 +507,7 @@ static void usage(FILE *f)
 {
     fprintf(f,
             "Usage: %s [OPTION]... [FILE]...\n"
-            "Compress or decompress FILEs in the .lzr format (LZR 1.1). With no FILE, or\n"
+            "Compress or decompress FILEs in the .lzr format (LZR 1.2). With no FILE, or\n"
             "when FILE is -, read standard input and write standard output.\n\n"
             "  -z, --compress        compress (default)\n"
             "  -d, --decompress      decompress (also: unlzr, lzrcat)\n"
@@ -520,7 +522,10 @@ static void usage(FILE *f)
             "  -T, --threads=N       worker threads (default 1, 0 = one per CPU); compression\n"
             "                        output does not depend on N (levels -3..6: any N > 1)\n"
             "      --segment=SIZE    reset points every SIZE bytes for parallel decompression\n"
-            "                        (0 = off, default 48MiB at levels 9-11, else off; >= 1MiB)\n"
+            "                        (0 = off, default 48MiB at levels 9-10, else off; >= 1MiB)\n"
+            "      --chunk=SIZE      level 11: block type 7 chunks of SIZE bytes, which decompress\n"
+            "                        in parallel (1MiB..32MiB, default 16MiB; format 1.2), or 0 for\n"
+            "                        block type 4 (readable by format 1.0/1.1 decoders)\n"
             "      --window-log=N    match window 2^N bytes, N = 18..26 (default by level)\n"
             "      --x86             x86/x86-64 CALL filter (executables, libraries)\n"
             "      --delta16         16-bit little-endian delta filter (images, audio samples)\n"
@@ -628,7 +633,7 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--auto-filter")) opt.filter = LZR_FILTER_AUTO;
             else if (!strcmp(a, "--help")) { usage(stdout); return 0; }
             else if (!strcmp(a, "--version")) {
-                printf("lzr %s (liblzr %s, format LZR 1.1)\n", lzr_version_string(), lzr_version_string());
+                printf("lzr %s (liblzr %s, format LZR 1.2)\n", lzr_version_string(), lzr_version_string());
                 return 0;
             } else if (!strcmp(a, "--fast")) opt.level = -1;
             else if (!strncmp(a, "--fast=", 7)) {
@@ -641,6 +646,9 @@ int main(int argc, char **argv)
             else if ((v = long_val(a, "--segment", &i, argc, argv))) {
                 if (parse_size(v, &opt.segment) || (opt.segment && (uint64_t)opt.segment < LZR_SEGMENT_MIN))
                     die_usage("invalid segment size '%s' (0, or >= 1MiB)", v);
+            } else if ((v = long_val(a, "--chunk", &i, argc, argv))) {
+                if (parse_size(v, &opt.chunk) || (opt.chunk && (opt.chunk < LZR_CHUNK_MIN || opt.chunk > LZR_CHUNK_MAX)))
+                    die_usage("invalid chunk size '%s' (0, or 1MiB..32MiB)", v);
             } else if ((v = long_val(a, "--window-log", &i, argc, argv))) {
                 if (parse_int(v, LZR_WINDOW_LOG_MIN, LZR_WINDOW_LOG_ENC_MAX, &x)) die_usage("invalid window log '%s' (18..26)", v);
                 opt.wlog = (int)x;
@@ -674,7 +682,7 @@ int main(int argc, char **argv)
             case 'q': opt.verbose = -1; break;
             case 'v': opt.verbose++; break;
             case 'h': usage(stdout); return 0;
-            case 'V': printf("lzr %s (format LZR 1.1)\n", lzr_version_string()); return 0;
+            case 'V': printf("lzr %s (format LZR 1.2)\n", lzr_version_string()); return 0;
             case 'T':
             case 'S': {
                 const char *v = p[1] ? p + 1 : (i + 1 < argc ? argv[++i] : NULL);

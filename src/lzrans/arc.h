@@ -250,6 +250,64 @@ static inline unsigned tok_piece(size_t ml)
     return ml - TOK_MAXLEN < 2 ? TOK_MAXLEN - 2 : TOK_MAXLEN;
 }
 
+/* ---------------- block type 7 (chunked tokens) ----------------
+ * Type 4 coding cut into chunks that entropy-decode independently
+ * (FORMAT.md 7.7). At a chunk start the model is fresh and the state and
+ * repeat offsets come from the block. A byte of the chunk is "known" if it
+ * is a literal of the chunk, or a match copy of a known byte of the chunk;
+ * a decoder that knows nothing before the chunk start knows exactly these.
+ * A literal uses the byte before it and the match byte only if they are
+ * known:
+ *   prev known:   lit[prev >> 5] (s < 7) or alit[prev >> 5] (s >= 7)
+ *   prev unknown: ulit[last >> 5], last = the chunk's previous literal (0)
+ *   matched coding iff s >= 7 and the match byte (at rep0) is known.
+ * pos = position in the chunk & 3. The known map holds one byte (0/1) per
+ * chunk position. */
+typedef struct {
+    tok_model m;
+    arc_p alit[8][0x300], ulit[8][0x300];
+    unsigned last;
+} tok7_model;
+
+static inline void tok7_model_init(tok7_model *t, unsigned state)
+{
+    tok_model_init(&t->m);
+    t->m.state = (uint8_t)state;
+    arc_p *p = &t->alit[0][0];
+    for (size_t i = 0; i < 2 * 8 * 0x300; i++) p[i] = ARC_ONE / 2;
+    t->last = 0;
+}
+
+/* Literal at cp, chunk position q (known: the chunk's map). */
+static inline void tok7_enc_lit(arc_enc *e, tok7_model *t, const uint8_t *cp, uint8_t *known, size_t q, uint32_t rep0)
+{
+    tok_model *m = &t->m;
+    unsigned s = m->state;
+    arce_bit(e, &m->is_match[s][q & 3], 0);
+    int kprev = q > 0 && known[q - 1];
+    arc_p *probs = kprev ? (s >= 7 ? t->alit : m->lit)[cp[-1] >> 5] : t->ulit[t->last >> 5];
+    if (s >= 7 && rep0 <= q && known[q - rep0]) arce_literal_matched(e, probs, cp[0], cp[-(ptrdiff_t)rep0]);
+    else arce_tree(e, probs, 8, cp[0]);
+    known[q] = 1;
+    t->last = cp[0];
+    m->state = (uint8_t)tok_after_lit(s);
+}
+
+/* Known bits of a copy of len bytes from distance dist at q. */
+static inline void tok7_known_copy(uint8_t *known, size_t q, size_t dist, size_t len)
+{
+    size_t j = 0;
+    for (; j < len && q + j < dist; j++) known[q + j] = 0;   /* source before the chunk */
+    for (; j < len; j++) known[q + j] = known[q + j - dist];
+}
+
+/* One match token (tok_enc_match), position q, distance dist. */
+static inline void tok7_enc_match(arc_enc *e, tok7_model *t, uint8_t *known, size_t q, uint32_t off, uint32_t dist, unsigned len)
+{
+    tok_enc_match(e, &t->m, off, len, (unsigned)q & 3);
+    tok7_known_copy(known, q, dist, len);
+}
+
 /* ---------------- decoder ----------------
  * Reads are not bounds-checked per byte: one token reads at most
  * ARC_TOKEN_MAX bytes, so the caller checks p <= end after every token and

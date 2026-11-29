@@ -9,7 +9,8 @@
  *   byte 1: window log (0 = level default, capped to 22 for speed), filter
  *           (bit 7: on; bit 6: delta16, else x86)
  *   byte 2: threads 1..4, segment mode (default / off / 1 MiB), pledged size
- *   byte 3: content expansion
+ *   byte 3: content expansion; bits 5-6: level 11 chunk size (default,
+ *           1 MiB, 0 = block type 4)
  * Checks: streaming compression with random buffer sizes produces exactly
  * the bytes of one-shot lzr_compress_cs with the same parameters; the
  * frame fits lzr_compress_bound; it decodes to the content one-shot,
@@ -110,6 +111,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     FZ_CHECK(lzr_cstream_set(cs, LZR_C_FILTER, filter) == LZR_OK);
     FZ_CHECK(lzr_cstream_set(cs, LZR_C_THREADS, threads) == LZR_OK);
     FZ_CHECK(lzr_cstream_set(cs, LZR_C_SEGMENT, segment) == LZR_OK);
+    /* level 11: default chunks (16 MiB), 1 MiB chunks (several in an
+     * expanded content), or block type 4 */
+    static const int64_t chunks[4] = {-1, (int64_t)1 << 20, 0, -1};
+    FZ_CHECK(lzr_cstream_set(cs, LZR_C_CHUNK, chunks[(data[3] >> 5) & 3]) == LZR_OK);
 
     size_t bound = lzr_compress_bound(n);
     uint8_t *f1 = (uint8_t *)malloc(bound), *f2 = (uint8_t *)malloc(bound);

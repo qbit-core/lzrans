@@ -253,6 +253,7 @@ class Frame:
         self.fse = [None, None, None]     # sequence tables (6.4.3 mode 0/1)
         self.tok = TokModel()             # type 4 model (7)
         self.seg = 0                      # start of the current segment (5.5)
+        self.t7 = None                    # type 7 open chunk (7.7): Tok7 or None
 
 
 # ------------------------------------------------- 6. block types 5 and 6
@@ -592,6 +593,113 @@ def decode_tok_block(p, raw, fr):
     _need(rc.i == len(p), "range coder did not end at the payload end")
 
 
+T7_CHUNK_MAX = 1 << 25
+
+
+class Tok7:
+    """Type 7 chunk state (7.7): model, chunk start, known map, last literal."""
+    def __init__(self, state, cs):
+        h = P_ONE // 2
+        self.m = TokModel()
+        self.m.state = state
+        self.alit = [[h] * 0x300 for _ in range(8)]
+        self.ulit = [[h] * 0x300 for _ in range(8)]
+        self.cs = cs
+        self.known = bytearray()          # known[q] for chunk position q
+        self.last = 0
+
+
+def decode_t7_block(p, raw, fr):
+    """Type 7 payload (7.7): chunk flag [state rep0 rep1 rep2], tokens."""
+    _need(len(p) >= 1 and p[0] <= 1, "type 7: bad chunk flag")
+    if p[0]:
+        _need(len(p) >= 14, "type 7: short chunk start")
+        state, r0, r1, r2 = p[1], *struct.unpack_from("<III", p, 2)
+        _need(state < 12 and r0 and r1 and r2, "type 7: bad chunk start")
+        fr.t7 = Tok7(state, len(fr.out))
+        fr.reps = [r0, r1, r2]
+        fr.feat.add("t7.chunk_start")
+        p = p[14:]
+    else:
+        _need(fr.t7 is not None, "type 7: continuation without an open chunk")
+        fr.feat.add("t7.continuation")
+        p = p[1:]
+    c = fr.t7
+    _need(len(fr.out) + raw - c.cs <= T7_CHUNK_MAX, "type 7: chunk too long")
+    rc, m, out, K = RangeDec(p), c.m, fr.out, c.known
+    start = len(out)
+    while len(out) - start < raw:
+        _need(rc.i <= len(p), "range coder overrun")
+        q = len(out) - c.cs                 # chunk position
+        ps, s = q & 3, m.state
+        if not rc.bit(m.is_match[s], ps):                          # literal
+            kprev = q > 0 and K[q - 1]
+            if kprev:
+                probs = (c.alit if s >= 7 else m.lit)[out[-1] >> 5]
+            else:
+                probs = c.ulit[c.last >> 5]
+            kmb = s >= 7 and fr.reps[0] <= q and K[q - fr.reps[0]]
+            fr.feat.add("t7.lit.%s.%s" % ("matched" if kmb else "plain", "alit" if kprev and s >= 7 else "lit" if kprev else "ulit"))
+            if kmb:
+                mbyte, v, same = out[-fr.reps[0]], 1, True
+                for i in range(7, -1, -1):
+                    mb = (mbyte >> i) & 1
+                    b = rc.bit(probs, 0x100 + (mb << 8) + v if same else v)
+                    v = (v << 1) | b
+                    same = same and b == mb
+                lit = v & 0xFF
+            else:
+                lit = rc.tree(probs, 8)
+            out.append(lit)
+            K.append(1)
+            c.last = lit
+            m.state = 0 if s < 4 else (s - 3 if s < 10 else s - 6)
+            continue
+        r = fr.reps
+        if not rc.bit(m.is_rep, s):                                # new distance
+            ln = _len(rc, m.mlen, ps)
+            slot = rc.tree(m.slot[min(ln - 2, 3)], 6)
+            d0 = slot
+            if slot >= 4:
+                nb = (slot >> 1) - 1
+                d0 = (2 | (slot & 1)) << nb
+                if slot < 14:
+                    d0 += rc.rtree(m.spec[slot], nb)
+                else:
+                    d0 += rc.direct(nb - 4) << 4
+                    d0 += rc.rtree(m.align, 4)
+            _need(d0 < fr.wsize, "distance past the window")
+            dist = d0 + 1
+            fr.reps = [dist, r[0], r[1]]
+            m.state = 7 if s < 7 else 10
+        else:
+            if not rc.bit(m.is_rep0, s):
+                dist = r[0]
+                if not rc.bit(m.is_rep0_long[s], ps):              # short rep
+                    fr.feat.add("t7.shortrep")
+                    _need(dist <= len(out) - fr.seg and dist <= fr.wsize, "distance too far")
+                    out.append(out[-dist])
+                    K.append(K[q - dist] if dist <= q else 0)
+                    m.state = 9 if s < 7 else 11
+                    continue
+            elif not rc.bit(m.is_rep1, s):
+                dist = r[1]
+                fr.reps = [dist, r[0], r[2]]
+            else:
+                dist = r[2]
+                fr.reps = [dist, r[0], r[1]]
+            ln = _len(rc, m.rlen, ps)
+            m.state = 8 if s < 7 else 11
+        _need(ln <= raw - (len(out) - start), "match past the block")
+        _need(dist <= len(out) - fr.seg and dist <= fr.wsize, "distance too far")
+        if dist > q:
+            fr.feat.add("t7.copy.before_chunk")
+        for j in range(ln):
+            out.append(out[-dist])
+            K.append(K[q + j - dist] if dist <= q + j else 0)
+    _need(rc.i == len(p), "range coder did not end at the payload end")
+
+
 # ------------------------------------------------- 8. x86 filter
 def x86_unfilter(buf):
     b, i, n = bytearray(buf), 0, len(buf)
@@ -627,7 +735,7 @@ def parse_header(data):
     ver, flags, wlog, res = data[4], data[5], data[6], data[7]
     if ver < 5 or ver > 7:
         raise UnsupportedError("frame version %d" % ver)
-    if flags & ~0x0E or (flags & 8 and ver < 7):     # DELTA16 (0x08) is a version 7 flag
+    if flags & ~0x1E or (flags & 0x18 and ver < 7):  # DELTA16 (0x08), CHUNKED (0x10): version 7 flags
         raise UnsupportedError("flags 0x%02x" % flags)
     _need(flags & 0x0C != 0x0C, "X86 and DELTA16 both set")
     _need(18 <= wlog <= (31 if ver >= 7 else 26) and res == 0, "bad window_log or reserved byte")
@@ -655,11 +763,11 @@ def blocks(data):
                 yield ("skip", t, comp, data[pos - comp:pos], pos - comp - 9)
                 continue
             reset, t = bool(t & 0x40), t & 0x3F
-            if t > 6:
+            if t > 7 or (t == 7 and not flags & 0x10):   # type 7 needs the CHUNKED flag
                 raise UnsupportedError("block type %d" % t)
             _need(not (reset and t == 2), "reset bit on the end block")
             _need(t < 4 or comp <= raw, "comp_len > raw_len")
-        _need(t in (0, 2, 4, 5, 6) and not (t == 6 and ver < 6), "bad block type %d" % t)
+        _need(t in (0, 2, 4, 5, 6, 7) and not (t == 6 and ver < 6), "bad block type %d" % t)
         _need(t != 0 or comp == raw, "stored block: comp_len != raw_len")
         _need(t != 2 or (raw == 0 and comp == 4), "bad end block")
         _need(t < 4 or raw > 0, "empty compressed block")
@@ -719,6 +827,8 @@ def decode(data, allow_trailing=False, features=None):
                 fr.feat.add("flag.x86")
             if flags & 8:
                 fr.feat.add("flag.delta16")
+            if flags & 16:
+                fr.feat.add("flag.chunked")
             continue
         if ev[0] == "skip":
             fr.feat.add("block.skippable")
@@ -733,6 +843,7 @@ def decode(data, allow_trailing=False, features=None):
             fr.feat.add("reset")
             fr.reps, fr.huf, fr.ctx, fr.fse, fr.tok = [1, 4, 8], None, None, [None, None, None], TokModel()
             fr.seg = len(fr.out)
+            fr.t7 = None
         if t == 2:
             _need(allow_trailing or end == len(data), "trailing data after the frame")
             _need(fr.content_size is None or fr.content_size == len(fr.out), "content size mismatch")
@@ -748,8 +859,12 @@ def decode(data, allow_trailing=False, features=None):
         _need(fr.content_size is None or len(fr.out) + raw <= fr.content_size, "more content than announced")
         before = len(fr.out)
         fr.feat.add("block%d" % t)
+        if t != 7:
+            fr.t7 = None                      # any other data block ends the chunk (7.7)
         if t == 0:
             fr.out += p
+        elif t == 7:
+            decode_t7_block(p, raw, fr)
         elif t == 4:
             decode_tok_block(p, raw, fr)
         else:

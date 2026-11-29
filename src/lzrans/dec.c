@@ -46,6 +46,11 @@ struct lzr_dctx {
     int max_wlog;      /* memory limit (lzr_dctx_set_max_window_log)       */
     size_t out_limit;  /* lzr_dctx_set_out_limit(): 0 = none               */
     tok_model tm;      /* block type 4 model, persists across blocks */
+    tok7_model t7;     /* block type 7: the open chunk's model             */
+    uint8_t *t7k;      /* its known map (LZR_T7_CHUNK_MAX + slack, lazy)   */
+    uint64_t t7cs;     /* content offset of the chunk start                */
+    int t7open;        /* a chunk is open (type 7 continuations allowed)   */
+    uint8_t flags;     /* frame flags                                      */
     huf_table huf;     /* block type 5 tables, kept for the repeat modes */
     hufc_dtable hufc;  /* block type 6 literal tables (same)              */
     int version;       /* frame version (type 6 blocks: 6 and later)      */
@@ -71,6 +76,7 @@ static void reset_state(lzr_dctx *d)
     d->hufc.valid = 0;
     for (int t = 0; t < 3; t++) d->fse[t].valid = 0;
     tok_model_init(&d->tm);
+    d->t7open = 0;
     d->seg_start = d->total_out;
 }
 
@@ -97,6 +103,7 @@ void lzr_dctx_free(lzr_dctx *d)
     if (!d->direct) free(d->hist);
     free(d->ftmp);
     free(d->lits);
+    free(d->t7k);
     free(d);
 }
 
@@ -107,7 +114,7 @@ int lzr_frame_header(const uint8_t *src, size_t n, int *window_log, uint8_t *fla
     if (src[4] < LZR_VERSION_MIN || src[4] > LZR_VERSION) return LZR_ERR_UNSUPPORTED;
     if (flags) *flags = src[5];
     if (src[5] & ~LZR_KNOWN_FLAGS) return LZR_ERR_UNSUPPORTED;
-    if ((src[5] & LZR_FLAG_DELTA16) && src[4] < 7) return LZR_ERR_UNSUPPORTED;   /* a version 7 flag */
+    if ((src[5] & (LZR_FLAG_DELTA16 | LZR_FLAG_CHUNKED)) && src[4] < 7) return LZR_ERR_UNSUPPORTED;   /* version 7 flags */
     if ((src[5] & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) == (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) return LZR_ERR_CORRUPT;
     /* window_log: 18..31 (versions 5-6: 18..26) */
     if (src[6] < LZR_WLOG_MIN || src[6] > (src[4] >= 7 ? LZR_WLOG_FMT_MAX : 26) || src[7]) return LZR_ERR_CORRUPT;
@@ -362,6 +369,191 @@ static __attribute__((noinline)) int decode_tokens_fast(lzr_dctx *d, const uint8
 static __attribute__((noinline)) int decode_tokens_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_tokens_impl(d, in, avail, dst, raw, 1);
+}
+
+/* Block type 7 (arc.h, FORMAT.md 7.7): type 4 tokens with the chunk's
+ * model and literal contexts from known bytes only. kq: the known map at
+ * dst's chunk position q0 (kq[j] for dst + j; the map starts at kq - q0).
+ * rec == NULL: serial, every copy is done. rec != NULL (lzr_decompress_mt
+ * phase 1): the chunk is decoded without the bytes before it; copies from
+ * there are left out and every match that leaves an unknown byte is
+ * appended to rec, to be redone in order once the earlier chunks are
+ * complete (phase 2). */
+typedef struct { uint32_t q, len, dist; } t7rec;
+typedef struct { t7rec *r; size_t n, cap; } t7recs;
+
+static int t7rec_push(t7recs *R, size_t q, size_t len, size_t dist)
+{
+    if (R->n == R->cap) {
+        size_t nc = R->cap ? 2 * R->cap : 4096;
+        t7rec *nr = (t7rec *)realloc(R->r, nc * sizeof(t7rec));
+        if (!nr) return -1;
+        R->r = nr;
+        R->cap = nc;
+    }
+    R->r[R->n].q = (uint32_t)q; R->r[R->n].len = (uint32_t)len; R->r[R->n].dist = (uint32_t)dist;
+    R->n++;
+    return 0;
+}
+
+static inline __attribute__((always_inline)) int decode_t7_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
+                                                                uint8_t *kq, size_t q0, const int exact, t7recs *rec)
+{
+    arc_dec r;
+    if (arcd_init(&r, in, avail)) return LZR_ERR_CORRUPT;
+    uint32_t range = r.range, code = r.code;
+    const uint8_t *ip = r.p, *const iend = r.end;
+    tok7_model *t = &d->t7;
+    tok_model *m = &t->m;
+    unsigned s = m->state, last = t->last;
+    uint32_t rep0 = d->reps[0], rep1 = d->reps[1], rep2 = d->reps[2];
+    const uint8_t *hist = d->lo;
+    const size_t wsize = d->wsize;
+    uint8_t *o = dst, *const oend = dst + raw;
+    int err = 0;
+    while (o < oend) {
+        const size_t j = (size_t)(o - dst), q = q0 + j;
+        unsigned ps = (unsigned)q & (TOK_POS - 1), bit;
+        if (ip > iend) { err = 1; break; }
+        RC_BIT(&m->is_match[s][ps], bit);
+        if (!bit) {
+            const int kprev = q > 0 && kq[(ptrdiff_t)j - 1];
+            arc_p *probs = kprev ? (s >= 7 ? t->alit : m->lit)[o[-1] >> 5] : t->ulit[last >> 5];
+            unsigned v = 1;
+            if (s >= 7 && rep0 <= q && kq[(ptrdiff_t)j - (ptrdiff_t)rep0]) {
+                unsigned mbyte = (unsigned)o[-(ptrdiff_t)rep0] << 1, offs = 0x100;
+                unsigned idx = offs + (mbyte & offs) + 1;
+                uint32_t pc = probs[idx];
+                for (int i = 0; i < 8; i++) {
+                    unsigned mb = mbyte & offs, mn = mbyte << 1;
+                    unsigned o0 = offs & ~mb, o1 = offs & mb;
+                    uint32_t pl = 0, ph = 0;
+                    if (i < 7) {
+                        pl = probs[o0 + (mn & o0) + 2 * v];
+                        ph = probs[o1 + (mn & o1) + 2 * v + 1];
+                    }
+                    uint32_t bd = (range >> ARC_PBITS) * pc, mm;
+                    RC_SEL(mm, bd);
+                    probs[idx] = RC_PUPD(pc, mm);
+                    bit = mm + 1;
+                    v = 2 * v + bit;
+                    offs = o1 ^ ((o0 ^ o1) & mm);
+                    idx = offs + (mn & offs) + v;
+                    pc = ph ^ ((pl ^ ph) & mm);
+                    mbyte = mn;
+                    RC_NORM();
+                }
+            } else {
+                RC_TREE(probs, 8, v);
+            }
+            v &= 0xFF;
+            *o++ = (uint8_t)v;
+            kq[j] = 1;
+            last = v;
+            s = tok_after_lit(s);
+            continue;
+        }
+        size_t len;
+        uint32_t dist;
+        RC_BIT(&m->is_rep[s], bit);
+        if (!bit) {
+            unsigned l, slot;
+            RC_LEN(&m->mlen, ps, l);
+            len = l;
+            unsigned lctx = l - 2 < 3 ? l - 2 : 3;
+            RC_TREE(m->slot[lctx], 6, slot);
+            uint32_t d0 = slot;
+            if (slot >= 4) {
+                unsigned nb = (slot >> 1) - 1, v;
+                d0 = (2u | (slot & 1)) << nb;
+                if (slot < TOK_END_SPEC) {
+                    RC_RTREE(m->spec[slot], nb, v);
+                    d0 += v;
+                } else {
+                    uint32_t hi = 0;
+                    for (unsigned k = nb - 4; k; k--) {
+                        range >>= 1;
+                        uint32_t tt = code >= range;
+                        code -= range & (0u - tt);
+                        hi = (hi << 1) | tt;
+                        RC_NORM();
+                    }
+                    RC_RTREE(m->align, 4, v);
+                    d0 += (hi << 4) + v;
+                }
+            }
+            if (d0 >= wsize) { err = 1; break; }
+            dist = d0 + 1;
+            rep2 = rep1; rep1 = rep0; rep0 = dist;
+            s = tok_after_match(s);
+        } else {
+            RC_BIT(&m->is_rep0[s], bit);
+            if (!bit) {
+                dist = rep0;
+                RC_BIT(&m->is_rep0_long[s][ps], bit);
+                if (!bit) {   /* short rep */
+                    if (dist > (size_t)(o - hist) || dist > wsize) { err = 1; break; }
+                    if (dist <= q) {
+                        *o = o[-(ptrdiff_t)dist];
+                        kq[j] = kq[(ptrdiff_t)j - (ptrdiff_t)dist];
+                    } else {
+                        if (!rec) *o = o[-(ptrdiff_t)dist];
+                        kq[j] = 0;
+                    }
+                    if (rec && !kq[j] && t7rec_push(rec, q, 1, dist)) { err = 2; break; }
+                    o++;
+                    s = tok_after_short(s);
+                    continue;
+                }
+            } else {
+                RC_BIT(&m->is_rep1[s], bit);
+                if (!bit) { dist = rep1; rep1 = rep0; }
+                else { dist = rep2; rep2 = rep1; rep1 = rep0; }
+                rep0 = dist;
+            }
+            unsigned l;
+            RC_LEN(&m->rlen, ps, l);
+            len = l;
+            s = tok_after_rep(s);
+        }
+        if (len > (size_t)(oend - o) || dist > (size_t)(o - hist) || dist > wsize) { err = 1; break; }
+        /* bytes whose source lies before the chunk start: unknown */
+        size_t n0 = dist > q ? dist - q : 0;
+        if (n0 > len) n0 = len;
+        if (rec) {
+            if (n0 < len) {
+                if (exact && (size_t)(oend - o) < len + 16) copy_match_exact(o + n0, dist, len - n0);
+                else copy_match(o + n0, dist, len - n0);
+            }
+        } else {
+            if (exact && (size_t)(oend - o) < len + 16) copy_match_exact(o, dist, len);
+            else copy_match(o, dist, len);
+        }
+        memset(kq + j, 0, n0);
+        if (n0 < len) copy_match(kq + j + n0, dist, len - n0);   /* the map has slack */
+        if (rec && (n0 || memchr(kq + j, 0, len)) && t7rec_push(rec, q, len, dist)) { err = 2; break; }
+        o += len;
+    }
+    m->state = (uint8_t)s;
+    t->last = last;
+    d->reps[0] = rep0; d->reps[1] = rep1; d->reps[2] = rep2;
+    if (err == 2) return LZR_ERR_NOMEM;
+    if (err || ip != iend) return LZR_ERR_CORRUPT;
+    return LZR_OK;
+}
+static __attribute__((noinline)) int decode_t7_fast(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
+{
+    return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 0, NULL);
+}
+static __attribute__((noinline)) int decode_t7_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
+{
+    return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 1, NULL);
+}
+static __attribute__((noinline)) int decode_t7_p1(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0,
+                                                  int exact, t7recs *rec)
+{
+    if (exact) return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 1, rec);
+    return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 0, rec);
 }
 
 /* Block type 5 (see emit_seqs5 in enc.c): Huffman literals into d->lits,
@@ -690,6 +882,7 @@ static int step(lzr_dctx *d, lzr_buf *out)
         if (r <= 0) return r;
         if (lzr_window_ok(wlog, d->max_wlog)) return LZR_ERR_MEMLIMIT;
         d->version = p[4];
+        d->flags = flags;
         if (flags & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) d->direct = NULL;   /* history must hold filtered bytes */
         if (d->direct) d->wsize = (size_t)1 << wlog;
         else if (init_history(d, wlog)) return LZR_ERR_NOMEM;
@@ -715,7 +908,7 @@ static int step(lzr_dctx *d, lzr_buf *out)
         }
         reset = type & LZR_BT_RESET;
         type &= LZR_BT_TYPE;
-        if (type > 6) return LZR_ERR_UNSUPPORTED;   /* a newer block type */
+        if (type > 7 || (type == 7 && !(d->flags & LZR_FLAG_CHUNKED))) return LZR_ERR_UNSUPPORTED;   /* a newer block type */
         if ((type == 2 && reset) || (type >= 4 && comp > raw)) return LZR_ERR_CORRUPT;
     } else if (type > 6 || (type == 6 && d->version < 6)) {
         return LZR_ERR_CORRUPT;
@@ -727,6 +920,28 @@ static int step(lzr_dctx *d, lzr_buf *out)
     if (avail - LZR_BLOCK_HDR < comp) return 0;
     const uint8_t *payload = p + LZR_BLOCK_HDR;
     if (reset) reset_state(d);   /* reset point: frame-start state, earlier output unused */
+    size_t t7h = 0;
+    if (type == 7) {
+        /* chunk flag; a chunk start carries the state and repeat offsets */
+        if (comp < 1 || payload[0] > 1) return LZR_ERR_CORRUPT;
+        if (payload[0]) {
+            if (comp < LZR_T7_HDR) return LZR_ERR_CORRUPT;
+            uint32_t r0 = rd32le(payload + 2), r1 = rd32le(payload + 6), r2 = rd32le(payload + 10);
+            if (payload[1] >= TOK_STATES || !r0 || !r1 || !r2) return LZR_ERR_CORRUPT;
+            if (!d->t7k && !(d->t7k = (uint8_t *)big_alloc(LZR_T7_CHUNK_MAX + LZR_SLACK, 0))) return LZR_ERR_NOMEM;
+            tok7_model_init(&d->t7, payload[1]);
+            d->reps[0] = r0; d->reps[1] = r1; d->reps[2] = r2;
+            d->t7cs = d->total_out;
+            d->t7open = 1;
+            t7h = LZR_T7_HDR;
+        } else {
+            if (!d->t7open) return LZR_ERR_CORRUPT;
+            t7h = 1;
+        }
+        if (d->total_out + raw - d->t7cs > LZR_T7_CHUNK_MAX) return LZR_ERR_CORRUPT;
+    } else if (type != 2) {
+        d->t7open = 0;   /* any other data block ends the chunk */
+    }
 
     if (type == 2) {
         if (d->content_size >= 0 && (uint64_t)d->content_size != d->total_out) return LZR_ERR_CORRUPT;
@@ -760,6 +975,11 @@ static int step(lzr_dctx *d, lzr_buf *out)
     }
     if (type == 0) {
         memcpy(dst, payload, raw);
+    } else if (type == 7) {
+        size_t q0 = (size_t)(d->total_out - d->t7cs);
+        int r = d->exact_end && dst + raw == d->exact_end ? decode_t7_exact(d, payload + t7h, comp - t7h, dst, raw, d->t7k + q0, q0)
+                                                         : decode_t7_fast(d, payload + t7h, comp - t7h, dst, raw, d->t7k + q0, q0);
+        if (r) return r;
     } else {
         int r;
         if (d->exact_end && dst + raw == d->exact_end)
@@ -1713,6 +1933,204 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
     }
     return want == (uint32_t)xxh64_digest(&xs) ? LZR_OK : LZR_ERR_CHECKSUM;
 }
+
+/* ---------------- parallel decoding of block type 7 chunks ----------------
+ * A chunk (FORMAT.md 7.7) entropy-decodes on its own: its model starts
+ * fresh, its state and repeat offsets are in its first block, and its
+ * literal contexts use only bytes known inside it. So every chunk is
+ * decoded in two phases:
+ *   1 (parallel): the tokens of the chunk, straight into the output, with
+ *     every byte that does not depend on earlier chunks; the matches that
+ *     leave unknown bytes are listed (decode_t7_impl with rec);
+ *   2 (in chunk order): those matches are copied again, byte-exact, once
+ *     every earlier chunk is complete. Whoever completes a chunk's phase 1
+ *     runs phase 2 for as many chunks as are ready, one thread at a time.
+ * The frame is cut into units: a chunk, or one stored block. A frame with
+ * other block types, or anything this pass does not expect, goes to the
+ * serial decoder (also to report errors precisely). */
+typedef struct { size_t off; uint64_t coff; uint32_t raw, comp; uint8_t type; } t7blk;
+typedef struct {
+    size_t b0, b1;           /* blocks [b0, b1)                       */
+    uint64_t coff, clen, seg;   /* content offset, length, segment start */
+    t7recs rec;
+} t7unit;
+typedef struct {
+    const uint8_t *src;
+    const t7blk *blk;
+    t7unit *u;
+    size_t nu;
+    uint8_t *obase;
+    int wlog;
+    pthread_mutex_t mu;
+    size_t next, fixed;      /* next unit for phase 1; units complete */
+    uint8_t *done1;          /* per unit: phase 1 finished            */
+    int fixing, err;
+} t7job;
+
+/* Byte-exact copy that writes nothing past op + len (phase 2: the bytes
+ * after the match are already final). */
+static inline void copy_fix(uint8_t *op, size_t dist, size_t len)
+{
+    const uint8_t *sp = op - dist;
+    if (dist >= len) { memcpy(op, sp, len); return; }
+    size_t k = 0;
+    if (dist >= 8)
+        for (; k + 8 <= len; k += 8) memcpy(op + k, sp + k, 8);
+    for (; k < len; k++) op[k] = sp[k];
+}
+
+static int t7_phase1(lzr_dctx *d, t7job *J, t7unit *u)
+{
+    uint8_t *dst = J->obase + u->coff;
+    const t7blk *b = &J->blk[u->b0];
+    if (b->type == 0) {
+        memcpy(dst, J->src + b->off + LZR_BLOCK_HDR, b->raw);
+        return LZR_OK;
+    }
+    const uint8_t *pl = J->src + b->off + LZR_BLOCK_HDR;
+    tok7_model_init(&d->t7, pl[1]);
+    d->reps[0] = rd32le(pl + 2); d->reps[1] = rd32le(pl + 6); d->reps[2] = rd32le(pl + 10);
+    d->lo = J->obase + u->seg;
+    d->wsize = (size_t)1 << J->wlog;
+    size_t q = 0;
+    for (size_t i = u->b0; i < u->b1; i++) {
+        b = &J->blk[i];
+        pl = J->src + b->off + LZR_BLOCK_HDR;
+        size_t h = i == u->b0 ? LZR_T7_HDR : 1;
+        int last = i + 1 == u->b1 && u + 1 < J->u + J->nu;   /* the next bytes belong to another unit */
+        int r = decode_t7_p1(d, pl + h, b->comp - h, dst + q, b->raw, d->t7k + q, q, last, &u->rec);
+        if (r) return r;
+        q += b->raw;
+    }
+    return LZR_OK;
+}
+
+static void t7_phase2(t7job *J, t7unit *u)
+{
+    uint8_t *base = J->obase + u->coff;
+    for (size_t i = 0; i < u->rec.n; i++) {
+        const t7rec *r = &u->rec.r[i];
+        copy_fix(base + r->q, r->dist, r->len);
+    }
+    free(u->rec.r);
+    u->rec.r = NULL;
+}
+
+static void *t7_thread(void *p)
+{
+    t7job *J = (t7job *)p;
+    lzr_dctx *d = lzr_dctx_new();
+    if (d) d->t7k = (uint8_t *)big_alloc(LZR_T7_CHUNK_MAX + LZR_SLACK, 0);
+    for (;;) {
+        pthread_mutex_lock(&J->mu);
+        if (!d || !d->t7k) J->err = LZR_ERR_NOMEM;
+        size_t k = J->next;
+        if (J->err || k >= J->nu) { pthread_mutex_unlock(&J->mu); break; }
+        J->next++;
+        pthread_mutex_unlock(&J->mu);
+        int r = t7_phase1(d, J, &J->u[k]);
+        pthread_mutex_lock(&J->mu);
+        if (r && !J->err) J->err = r;
+        J->done1[k] = 1;
+        /* phase 2 for every unit that is ready, in order, one thread at a time */
+        while (!J->err && !J->fixing && J->fixed < J->nu && J->done1[J->fixed]) {
+            size_t f = J->fixed;
+            J->fixing = 1;
+            pthread_mutex_unlock(&J->mu);
+            t7_phase2(J, &J->u[f]);
+            pthread_mutex_lock(&J->mu);
+            J->fixed++;
+            J->fixing = 0;
+        }
+        pthread_mutex_unlock(&J->mu);
+    }
+    lzr_dctx_free(d);
+    return NULL;
+}
+
+/* Returns LZR_OK (output complete and hashed in *xs), 1 = use the serial
+ * decoder, or LZR_ERR_NOMEM. */
+static int t7_frame(const uint8_t *src, size_t n, size_t pos, int wlog, int threads, uint8_t *obase, uint64_t total, size_t endpos,
+                    int delta, xxh64_state *xs)
+{
+    (void)n;   /* the caller bounded the scan by endpos <= n */
+    size_t nb = 0, cb = 0, nu = 0, cu = 0;
+    t7blk *blk = NULL;
+    t7unit *u = NULL;
+    uint64_t coff = 0, seg = 0;
+    int ret = 1;
+    for (; pos < endpos;) {
+        uint8_t type = src[pos];
+        size_t raw = rd32le(src + pos + 1), comp = rd32le(src + pos + 5);
+        if (type & LZR_BT_SKIP) { pos += LZR_BLOCK_HDR + comp; continue; }
+        unsigned t = type & LZR_BT_TYPE;
+        const uint8_t *pl = src + pos + LZR_BLOCK_HDR;
+        if (t != 0 && t != 7) goto out;
+        if (t == 7 && (raw == 0 || comp > raw || comp < 1 || pl[0] > 1 || (pl[0] && (comp < LZR_T7_HDR || pl[1] >= TOK_STATES ||
+                       !rd32le(pl + 2) || !rd32le(pl + 6) || !rd32le(pl + 10))))) goto out;
+        if (t == 0 && comp != raw) goto out;
+        if (type & LZR_BT_RESET) seg = coff;
+        if (nb == cb) {
+            cb = cb ? 2 * cb : 1024;
+            t7blk *nbk = (t7blk *)realloc(blk, cb * sizeof(t7blk));
+            if (!nbk) { ret = LZR_ERR_NOMEM; goto out; }
+            blk = nbk;
+        }
+        blk[nb].off = pos; blk[nb].coff = coff; blk[nb].raw = (uint32_t)raw; blk[nb].comp = (uint32_t)comp; blk[nb].type = (uint8_t)t;
+        /* a continuation joins the open chunk unit (and must have one) */
+        int cont = t == 7 && !pl[0] && !(type & LZR_BT_RESET);
+        if (t == 7 && !pl[0] && (type & LZR_BT_RESET)) goto out;   /* reset closes the chunk: corrupt */
+        if (cont) {
+            if (!nu || blk[u[nu - 1].b0].type != 7 || u[nu - 1].b1 != nb) goto out;
+            u[nu - 1].b1 = nb + 1;
+            u[nu - 1].clen += raw;
+            if (u[nu - 1].clen > LZR_T7_CHUNK_MAX) goto out;
+        } else if (raw) {
+            if (nu == cu) {
+                cu = cu ? 2 * cu : 64;
+                t7unit *nuu = (t7unit *)realloc(u, cu * sizeof(t7unit));
+                if (!nuu) { ret = LZR_ERR_NOMEM; goto out; }
+                u = nuu;
+            }
+            memset(&u[nu], 0, sizeof(u[nu]));
+            u[nu].b0 = nb; u[nu].b1 = nb + 1; u[nu].coff = coff; u[nu].clen = raw; u[nu].seg = seg;
+            nu++;
+        } else if (t == 7) {
+            goto out;
+        }
+        nb++;
+        coff += raw;
+        pos += LZR_BLOCK_HDR + comp;
+    }
+    if (coff != total || nu < 2) goto out;
+    {
+        t7job J;
+        memset(&J, 0, sizeof(J));
+        J.src = src; J.blk = blk; J.u = u; J.nu = nu; J.obase = obase; J.wlog = wlog;
+        J.done1 = (uint8_t *)calloc(nu, 1);
+        if (!J.done1) { ret = LZR_ERR_NOMEM; goto out; }
+        pthread_mutex_init(&J.mu, NULL);
+        int nt = threads < (int)nu ? threads : (int)nu, started = 0;
+        pthread_t tid[64];
+        for (int t = 1; t < nt && t < 64; t++)
+            if (pthread_create(&tid[started], NULL, t7_thread, &J) == 0) started++;
+        t7_thread(&J);
+        for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
+        pthread_mutex_destroy(&J.mu);
+        free(J.done1);
+        for (size_t i = 0; i < nu; i++) free(u[i].rec.r);
+        if (J.err == LZR_ERR_NOMEM) { ret = LZR_ERR_NOMEM; goto out; }
+        if (J.err || J.fixed != nu) goto out;   /* the serial decoder reports it */
+        size_t done = 0, hashed = 0;
+        hash_upto(xs, obase, delta, &done, &hashed, (size_t)total, (size_t)total);
+        ret = LZR_OK;
+    }
+out:
+    free(blk);
+    free(u);
+    return ret;
+}
+
 #endif
 
 static int decompress_serial(const uint8_t *src, size_t n, lzr_buf *out, int max_window_log, size_t *consumed)
@@ -1738,6 +2156,34 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     if (hl > 0 && lzr_window_ok(wlog, max_window_log)) return decompress_serial(src, n, out, max_window_log, consumed);
     if (threads < 2 || hl <= 0 || src[4] < 7 || (flags & LZR_FLAG_X86)) return decompress_serial(src, n, out, max_window_log, consumed);
     const int delta = (flags & LZR_FLAG_DELTA16) != 0;
+    if (flags & LZR_FLAG_CHUNKED) {
+        /* block type 7 chunks: find the end block, then two-phase decoding */
+        size_t pos = (size_t)hl, endpos = 0;
+        uint64_t total = 0;
+        for (;;) {
+            if (n - pos < LZR_BLOCK_HDR) break;
+            uint8_t type = src[pos];
+            size_t raw = rd32le(src + pos + 1), comp = rd32le(src + pos + 5);
+            if (comp > n - pos - LZR_BLOCK_HDR || raw > LZR_BLOCK_SIZE) break;
+            if ((type & ~LZR_BT_RESET) == 2) { if (type == 2 && raw == 0 && comp == 4) endpos = pos; break; }
+            if ((type & LZR_BT_SKIP) && raw) break;
+            total += raw;
+            pos += LZR_BLOCK_HDR + comp;
+        }
+        if (!endpos || (csize >= 0 && (uint64_t)csize != total) || total > (uint64_t)SIZE_MAX - 1024)
+            return decompress_serial(src, n, out, max_window_log, consumed);
+        int r = buf_reserve(out, (size_t)total + LZR_SLACK);
+        if (r) return r;
+        xxh64_state xs;
+        xxh64_init(&xs);
+        if (threads > 64) threads = 64;
+        r = t7_frame(src, n, (size_t)hl, wlog, threads, out->p + out->len, total, endpos, delta, &xs);
+        if (r == 1) return decompress_serial(src, n, out, max_window_log, consumed);
+        if (r) return r;
+        out->len += (size_t)total;
+        if (consumed) *consumed = endpos + LZR_BLOCK_HDR + 4;
+        return rd32le(src + endpos + LZR_BLOCK_HDR) == (uint32_t)xxh64_digest(&xs) ? 1 : LZR_ERR_CHECKSUM;
+    }
 
     pseg *seg = NULL;
     int nseg = 0, cseg = 0, ok = 0, n56 = 0;

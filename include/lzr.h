@@ -1,8 +1,9 @@
 /*
  * lzr.h - public API of liblzr, the lzrans compression library.
  *
- * Writes LZR 1.1 frames (frame format version 7, docs/FORMAT.md; 1.0 unless
- * a delta16 filter is chosen) and reads
+ * Writes LZR 1.2 frames (frame format version 7, docs/FORMAT.md; level 11
+ * writes block type 7 (1.2) unless LZR_C_CHUNK is 0, the delta16 filter
+ * needs 1.1, everything else is 1.0) and reads
  * versions 5-7. The output of every function here is byte-identical to the
  * Python package (lzrans.compress / lzrans.Compressor) for the same
  * parameters.
@@ -36,13 +37,13 @@ extern "C" {
 
 /* ---- versions ---- */
 #define LZR_LIB_VERSION_MAJOR 0
-#define LZR_LIB_VERSION_MINOR 16
+#define LZR_LIB_VERSION_MINOR 17
 #define LZR_LIB_VERSION_PATCH 0
 #define LZR_LIB_VERSION_NUMBER (LZR_LIB_VERSION_MAJOR * 10000 + LZR_LIB_VERSION_MINOR * 100 + LZR_LIB_VERSION_PATCH)
-#define LZR_FORMAT_VERSION 7          /* frames written: LZR 1.1 (1.0 plus the DELTA16 flag) */
+#define LZR_FORMAT_VERSION 7          /* frames written: LZR 1.2 (1.1 plus block type 7) */
 
 LZR_API unsigned lzr_version_number(void);     /* LZR_LIB_VERSION_NUMBER of the linked library */
-LZR_API const char *lzr_version_string(void);  /* e.g. "0.16.0" */
+LZR_API const char *lzr_version_string(void);  /* e.g. "0.17.0" */
 
 /* ---- error codes ---- */
 enum {
@@ -83,12 +84,19 @@ typedef enum {
                                Levels 7-11 and segment mode: output identical for any count;
                                levels -3..6: identical for any count > 1 (~0.1% larger than 1). */
     LZR_C_SEGMENT,          /* reset interval in bytes for parallel decompression:
-                               -1 = level default (48 MiB at levels 9-11, else off),
+                               -1 = level default (48 MiB at levels 9-10, else off),
                                0 = off, else >= LZR_SEGMENT_MIN */
     LZR_C_FILTER,           /* LZR_FILTER_NONE, _X86, _DELTA16 or _AUTO */
     LZR_C_CONTENT_SIZE,     /* pledged content size, -1 = unknown (default). When known it is
                                stored in the frame header and the input must match it exactly. */
+    LZR_C_CHUNK,            /* level 11: -1 = default, block type 7 chunks of 16 MiB (format 1.2),
+                               which decompress in parallel without segments;
+                               LZR_CHUNK_MIN..LZR_CHUNK_MAX = that chunk size;
+                               0 = block type 4 (format 1.0/1.1 decoders read it; one thread).
+                               Other levels: no effect. */
 } lzr_cparam;
+#define LZR_CHUNK_MIN ((int64_t)1 << 20)
+#define LZR_CHUNK_MAX ((int64_t)1 << 25)
 
 /* A new context with default parameters. NULL when out of memory. */
 LZR_API lzr_cstream *lzr_cstream_create(void);

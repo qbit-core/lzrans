@@ -142,6 +142,7 @@ lzr_cctx *lzr_cctx_new(int level, int window_log, int64_t content_size)
 #endif
     c->tm = (tok_model *)malloc(2 * sizeof(tok_model));
     if (c->tm) tok_model_init(c->tm);
+    if (c->adaptive) lzr_cctx_set_chunk(c, LZR_T7_CHUNK_DEFAULT);
     c->huf = (huf_table *)calloc(2, sizeof(huf_table));
     c->fse = (fse_table *)calloc(6, sizeof(fse_table));
     if (c->lp.opt && opt_init(c)) { lzr_cctx_free(c); return NULL; }
@@ -151,6 +152,17 @@ lzr_cctx *lzr_cctx_new(int level, int window_log, int64_t content_size)
         return NULL;
     }
     return c;
+}
+
+static int seg_set_chunk(lzr_cctx *c, uint64_t chunk);
+int lzr_cctx_set_chunk(lzr_cctx *c, uint64_t chunk)
+{
+    if (c->header_done || (chunk && (chunk < LZR_T7_CHUNK_MIN || chunk > LZR_T7_CHUNK_MAX))) return LZR_ERR_PARAM;
+    if (c->sg) return seg_set_chunk(c, chunk);
+    if (!c->adaptive) return LZR_OK;   /* levels without token coding: no effect */
+    c->adaptive = chunk ? 2 : 1;
+    c->t7chunk = (size_t)chunk;
+    return LZR_OK;
 }
 
 void lzr_cctx_set_threads(lzr_cctx *c, int threads)
@@ -183,7 +195,7 @@ void lzr_cctx_free(lzr_cctx *c)
     free(c->buf); free(c->head); free(c->rtag); free(c->rhead);
     free(c->seq_ll); free(c->seq_ml); free(c->seq_dist);
     free(c->lits); free(c->llc); free(c->mlc); free(c->ofc); free(c->xlm); free(c->xof); free(c->nlm); free(c->nof);
-    free(c->blk); free(c->tm); free(c->huf); free(c->fse); free(c->ftmp);
+    free(c->blk); free(c->tm); free(c->t7); free(c->t7k); free(c->t7scr); free(c->huf); free(c->fse); free(c->ftmp);
     if (c->hufc) hufc_free(&c->hufc[0]);
     free(c->hufc); free(c->lctx); free(c->ctmp);
     free(c);
@@ -734,7 +746,8 @@ static int write_header(lzr_cctx *c, lzr_buf *out)
     uint8_t h[16];
     memcpy(h, LZR_MAGIC, 4);
     h[4] = LZR_VERSION;
-    h[5] = (uint8_t)((c->content_size >= 0 ? LZR_FLAG_SIZE : 0) | (!c->ftmp ? 0 : c->flt.kind == FLT_X86 ? LZR_FLAG_X86 : LZR_FLAG_DELTA16));
+    h[5] = (uint8_t)((c->content_size >= 0 ? LZR_FLAG_SIZE : 0) | (!c->ftmp ? 0 : c->flt.kind == FLT_X86 ? LZR_FLAG_X86 : LZR_FLAG_DELTA16) |
+                     (c->adaptive == 2 ? LZR_FLAG_CHUNKED : 0));
     h[6] = c->lp.wlog;
     h[7] = 0;
     size_t n = 8;
@@ -776,6 +789,49 @@ static size_t encode_tokens(lzr_cctx *c, size_t bs, size_t be, size_t ns, const 
         }
     }
     size_t n = arce_finish(&e, out);
+    return n < raw ? n : (size_t)-1;
+}
+
+/* Block type 7 payload (arc.h, FORMAT.md 7.7): chunk flag [state, reps]
+ * then the range-coded tokens. The model was already reset for a chunk
+ * start (emit_block), so the parser priced from the same one. Returns the
+ * payload size, or (size_t)-1 once it exceeds raw. */
+static size_t encode_tokens7(lzr_cctx *c, size_t bs, size_t be, size_t ns, const uint32_t *reps_in, int start, uint8_t *out)
+{
+    tok7_model *t = c->t7;
+    uint8_t *K = c->t7k;
+    const size_t raw = be - bs;
+    size_t h = 1;
+    out[0] = (uint8_t)start;
+    if (start) {
+        out[1] = t->m.state;
+        for (int i = 0; i < LZR_NUM_REPS; i++) wr32le(out + 2 + 4 * i, reps_in[i]);
+        h = LZR_T7_HDR;
+    }
+    arc_enc e;
+    arce_init(&e, out + h);
+    uint32_t reps[LZR_NUM_REPS];
+    memcpy(reps, reps_in, sizeof(reps));
+    const uint8_t *buf = c->buf;
+    const size_t q0 = (size_t)(c->slid + bs - c->t7cs);   /* chunk position of bs */
+    size_t p = bs;
+    for (size_t i = 0; i <= ns; i++) {
+        size_t n = i < ns ? c->seq_ll[i] : be - p;
+        for (size_t k = 0; k < n; k++, p++) tok7_enc_lit(&e, t, buf + p, K, q0 + (p - bs), reps[0]);
+        if (h + (size_t)(e.p - (out + h)) + e.cache_size > raw) return (size_t)-1;
+        if (i == ns) break;
+        uint32_t off = c->seq_dist[i];
+        commit_offset(reps, off);
+        size_t ml = c->seq_ml[i];
+        while (ml) {
+            unsigned len = tok_piece(ml);
+            tok7_enc_match(&e, t, K, q0 + (p - bs), off, reps[0], len);
+            off = 0;
+            p += len;
+            ml -= len;
+        }
+    }
+    size_t n = h + arce_finish(&e, out + h);
     return n < raw ? n : (size_t)-1;
 }
 
@@ -1021,6 +1077,24 @@ static int emit_block(lzr_cctx *c, size_t bs, size_t be, lzr_buf *out)
     const size_t raw = be - bs;
     uint32_t saved_reps[LZR_NUM_REPS];
     memcpy(saved_reps, c->reps, sizeof(saved_reps));
+    int t7start = 0;
+    if (c->adaptive == 2) {
+        /* type 7: a new chunk when none is open or this block would make
+         * the chunk longer than t7chunk; its fresh model is what the
+         * parser prices from */
+        if (!c->t7 && !(c->t7 = (tok7_model *)malloc(2 * sizeof(tok7_model)))) return LZR_ERR_NOMEM;
+        if (!c->t7scr && !(c->t7scr = (uint8_t *)malloc(2 * (size_t)LZR_BLOCK_SIZE + 4096))) return LZR_ERR_NOMEM;
+        if (!c->t7k && !(c->t7k = (uint8_t *)big_alloc(LZR_T7_CHUNK_MAX + LZR_SLACK, 0))) return LZR_ERR_NOMEM;
+        if (!c->t7open) tok7_model_init(c->t7, 0);
+        memcpy(c->t7 + 1, c->t7, sizeof(*c->t7));   /* for the stored fallback */
+        uint64_t abs_bs = c->slid + bs;
+        if (!c->t7open || abs_bs + raw - c->t7cs > c->t7chunk) {
+            t7start = 1;
+            tok7_model_init(c->t7, c->t7->m.state);
+            c->t7cs = abs_bs;
+            c->t7open = 1;
+        }
+    }
 
     size_t nlit;
     size_t ns = c->lp.opt ? opt_parse_block(c, bs, be, &nlit) : parse_block(c, bs, be, &nlit);
@@ -1034,7 +1108,17 @@ static int emit_block(lzr_cctx *c, size_t bs, size_t be, lzr_buf *out)
         c->huf[1] = c->huf[0];
         memcpy(c->fse + 3, c->fse, 3 * sizeof(fse_table));
     }
-    if (c->adaptive) {
+    if (c->adaptive == 2) {
+        btype = 7;
+        /* The parser prices from the type 4 model (opt.c), run over the
+         * same tokens: as if every byte were known. Pricing the type 7
+         * contexts exactly was worse (Silesia +0.17%): a literal makes
+         * later bytes known, which the parse cannot see, and optimistic
+         * literal prices make up for it. */
+        encode_tokens(c, bs, be, ns, saved_reps, c->t7scr);
+        size_t n = encode_tokens7(c, bs, be, ns, saved_reps, t7start, b + k);
+        k = n == (size_t)-1 ? (size_t)-1 : k + n;
+    } else if (c->adaptive) {
         btype = 4;
         memcpy(tm + 1, tm, sizeof(*tm));   /* for the stored fallback */
         size_t n = encode_tokens(c, bs, be, ns, saved_reps, b + k);
@@ -1058,6 +1142,10 @@ static int emit_block(lzr_cctx *c, size_t bs, size_t be, lzr_buf *out)
     /* Stored block; the decoder leaves its repeat offsets and model untouched. */
     memcpy(c->reps, saved_reps, sizeof(saved_reps));
     if (btype == 4) memcpy(tm, tm + 1, sizeof(*tm));
+    if (btype == 7) {   /* a stored block ends the chunk (FORMAT.md 7.7) */
+        memcpy(c->t7, c->t7 + 1, sizeof(*c->t7));
+        c->t7open = 0;
+    }
     if (btype == 5) { c->huf[0] = c->huf[1]; memcpy(c->fse, c->fse + 3, 3 * sizeof(fse_table)); }
     uint8_t h[LZR_BLOCK_HDR] = {0};
     wr32le(h + 1, (uint32_t)raw);
@@ -1079,6 +1167,7 @@ static void slide(lzr_cctx *c)
     if (!delta) return;
     if (c->opt) opt_sync(c);   /* a background gather reads buf */
     memmove(c->buf, c->buf + delta, c->end - delta);
+    c->slid += delta;
     c->pos -= delta;
     c->end -= delta;
     c->ins = c->ins > delta ? c->ins - delta : 0;
@@ -1627,7 +1716,15 @@ struct lzr_seg {
     seg_ent *ent;           /* seek index: one entry per segment             */
     size_t nent, cent;
     uint64_t foff, coff;    /* frame bytes written so far, content cut so far */
+    int64_t chunk;          /* lzr_cctx_set_chunk() for the inner contexts, -1 = default */
 };
+
+static int seg_set_chunk(lzr_cctx *c, uint64_t chunk)
+{
+    c->sg->chunk = (int64_t)chunk;
+    if (c->sg->level >= LZR_ADAPTIVE_LEVEL) c->adaptive = chunk ? 2 : 1;
+    return LZR_OK;
+}
 
 typedef struct {
     struct lzr_seg *sg;
@@ -1649,6 +1746,7 @@ static int seg_one(seg_job *j, int i)
     lzr_cctx *w = lzr_cctx_new(sg->level, sg->wlog_req, (int64_t)(s1 - s0));
     if (!w) return LZR_ERR_NOMEM;
     lzr_cctx_set_threads(w, j->mf);
+    if (sg->chunk >= 0) lzr_cctx_set_chunk(w, (uint64_t)sg->chunk);
     lzr_buf *o = &j->outs[i];
     o->len = 0;
     int r = buf_reserve(o, (s1 - s0) / 2 + 64);
@@ -1742,7 +1840,8 @@ static int seg_batch(lzr_cctx *c, const uint8_t *src, size_t len, lzr_buf *out)
  * decode fast enough on one thread: no segments unless asked for. */
 uint64_t lzr_default_segment(int level)
 {
-    return level >= 9 ? (uint64_t)48 << 20 : 0;
+    /* level 11 decodes in parallel through its type 7 chunks instead */
+    return level >= 9 && level < LZR_ADAPTIVE_LEVEL ? (uint64_t)48 << 20 : 0;
 }
 
 /* Memory of one inner context for a segment (big tables only). */
@@ -1777,6 +1876,8 @@ lzr_cctx *lzr_cctx_new_seg(int level, int window_log, int64_t content_size, uint
     sg->level = level;
     sg->wlog_req = window_log;
     sg->size = seg_size;
+    sg->chunk = -1;
+    if (level >= LZR_ADAPTIVE_LEVEL) c->adaptive = 2;   /* inner frames use type 7: header flag */
     return c;
 }
 

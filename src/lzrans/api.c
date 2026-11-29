@@ -71,7 +71,7 @@ enum { ST_IDLE, ST_RUN, ST_DONE, ST_ERR };
 
 struct lzr_cstream {
     int level, wlog, threads, filter;
-    int64_t segment, csize;
+    int64_t segment, csize, chunk;
     lzr_cctx *c;
     lzr_buf pend;
     size_t ppos;
@@ -87,6 +87,7 @@ lzr_cstream *lzr_cstream_create(void)
     cs->threads = 1;
     cs->segment = -1;
     cs->csize = -1;
+    cs->chunk = -1;
     return cs;
 }
 
@@ -139,6 +140,10 @@ int lzr_cstream_set(lzr_cstream *cs, lzr_cparam param, int64_t v)
         if (v < -1) return LZR_ERR_PARAM;
         cs->csize = v;
         return LZR_OK;
+    case LZR_C_CHUNK:
+        if (v < -1 || (v > 0 && (v < LZR_CHUNK_MIN || v > LZR_CHUNK_MAX))) return LZR_ERR_PARAM;
+        cs->chunk = v;
+        return LZR_OK;
     }
     return LZR_ERR_PARAM;
 }
@@ -153,7 +158,8 @@ static int cs_start(lzr_cstream *cs)
     cs->c = lzr_cctx_new_seg(cs->level, cs->wlog, cs->csize, cs_segment(cs));
     if (!cs->c) return LZR_ERR_NOMEM;   /* parameters were validated by lzr_cstream_set */
     lzr_cctx_set_threads(cs->c, resolve_threads(cs->threads));
-    int r = lzr_cctx_set_filter(cs->c, cs->filter);
+    int r = cs->chunk >= 0 ? lzr_cctx_set_chunk(cs->c, (uint64_t)cs->chunk) : LZR_OK;
+    if (!r) r = lzr_cctx_set_filter(cs->c, cs->filter);
     if (r) return r;
     cs->state = ST_RUN;
     return LZR_OK;

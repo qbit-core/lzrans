@@ -1,5 +1,5 @@
 {
- "format": "LZR 1.0 (frame version 7; v5-/v6- vectors: legacy versions)",
+ "format": "LZR 1.2 (frame version 7; v5-/v6- vectors: legacy versions)",
  "vectors": [
   {
    "file": "v6-enc-empty.lzr",
@@ -1364,6 +1364,178 @@
    ]
   },
   {
+   "file": "enc-l11-t7-chunks.lzr",
+   "expect": "ok",
+   "description": "level 11, block type 7: three 1 MiB chunks (starts, continuations, copies from before the chunk start)",
+   "size": 2397152,
+   "sha256": "57c7ea69bfd5fddaa1ebc805512db83281bb4895a0f17a30ccbf741e3ed8518f",
+   "features": [
+    "block7",
+    "flag.chunked",
+    "flag.size",
+    "t7.chunk_start",
+    "t7.continuation",
+    "t7.copy.before_chunk",
+    "t7.lit.matched.alit",
+    "t7.lit.matched.ulit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog22"
+   ]
+  },
+  {
+   "file": "enc-l11-t7-stored.lzr",
+   "expect": "ok",
+   "description": "level 11, type 7: a stored block closes the chunk, the next block starts one",
+   "size": 798432,
+   "sha256": "c3facfe8b55e2811db0b381798ced037d6f8cca474e9ab7a5761c06b6b15e345",
+   "features": [
+    "block7",
+    "flag.chunked",
+    "flag.size",
+    "t7.chunk_start",
+    "t7.continuation",
+    "t7.lit.matched.alit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
+   "file": "enc-l11-t7-delta16.lzr",
+   "expect": "ok",
+   "description": "level 11, type 7 with the delta16 filter",
+   "size": 40000,
+   "sha256": "32a55efcc314c95cdbac3feaf6f77aa1252d0ba49e54bb2c193d45e548abd90e",
+   "features": [
+    "block7",
+    "flag.chunked",
+    "flag.delta16",
+    "flag.size",
+    "t7.chunk_start",
+    "t7.lit.matched.alit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
+   "file": "enc-l11-t7-mixed.lzr",
+   "expect": "ok",
+   "description": "level 11, type 7: every literal context kind of 7.7 (known and unknown previous and match bytes)",
+   "size": 1108576,
+   "sha256": "a335f3d5033813e4ef289a1a9be67dca655d55b6a3d3fe7166c727e9f0c586f3",
+   "features": [
+    "block7",
+    "flag.chunked",
+    "flag.size",
+    "t7.chunk_start",
+    "t7.continuation",
+    "t7.copy.before_chunk",
+    "t7.lit.matched.alit",
+    "t7.lit.matched.ulit",
+    "t7.lit.plain.alit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog21"
+   ]
+  },
+  {
+   "file": "enc-stream-l11-t7.lzr",
+   "expect": "ok",
+   "description": "streaming compressor, level 11, type 7",
+   "size": 1310720,
+   "sha256": "6a37a02ae71c4294709e07c72910a059875b037e1f840bd81710a60932bbdca9",
+   "features": [
+    "block7",
+    "flag.chunked",
+    "t7.chunk_start",
+    "t7.continuation",
+    "t7.copy.before_chunk",
+    "t7.lit.matched.alit",
+    "t7.lit.matched.ulit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog26"
+   ]
+  },
+  {
+   "file": "seg-l11-t7.lzr",
+   "expect": "ok",
+   "description": "segment mode, level 11, type 7: reset points on chunk starts, and a seek index",
+   "size": 2102152,
+   "sha256": "aa1000046557e7334c1500743bc2d21035847000778541ff49a1de61b1a5666c",
+   "features": [
+    "block.skippable",
+    "block7",
+    "flag.chunked",
+    "flag.size",
+    "reset",
+    "seek_index",
+    "t7.chunk_start",
+    "t7.continuation",
+    "t7.lit.matched.alit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
+   "file": "hand-chunked-flag-only.lzr",
+   "expect": "ok",
+   "description": "CHUNKED flag set, no type 7 block",
+   "size": 5000,
+   "sha256": "cd22cc73fa82dc9693eb388fe9df96628a31a4e65a5d33a413059fa1987ec173",
+   "features": [
+    "block5",
+    "flag.chunked",
+    "flag.size",
+    "seq.ll.mode0",
+    "seq.ml.mode0",
+    "seq.of.mode0",
+    "seq.of.new",
+    "seq.of.rep1",
+    "t5.lit.mode2",
+    "version7",
+    "wlog18"
+   ]
+  },
+  {
+   "file": "hand-type7-then-type5.lzr",
+   "expect": "ok",
+   "description": "repeat offsets carry over from a type 7 block to a type 5 block (which closes the chunk)",
+   "size": 3020,
+   "sha256": "a2e05108f49d61964c54b096298e6d6798ac47749c1e386d51949863bbceba8e",
+   "features": [
+    "block5",
+    "block7",
+    "flag.chunked",
+    "seq.ll.mode2",
+    "seq.ml.mode2",
+    "seq.of.mode2",
+    "seq.of.rep0",
+    "t7.chunk_start",
+    "t7.lit.matched.alit",
+    "t7.lit.plain.lit",
+    "t7.lit.plain.ulit",
+    "t7.shortrep",
+    "version7",
+    "wlog20"
+   ]
+  },
+  {
    "file": "hand-wlog31.lzr",
    "expect": "ok",
    "description": "window_log 31 (needs a decoder memory limit of 31)",
@@ -1397,9 +1569,9 @@
    "description": "flag bit 0 (encryption, reserved)"
   },
   {
-   "file": "bad-flag-bit4.lzr",
+   "file": "bad-flag-bit5.lzr",
    "expect": "unsupported",
-   "description": "unknown flag bit 4"
+   "description": "unknown flag bit 5"
   },
   {
    "file": "bad-flag-x86-delta16.lzr",
@@ -1410,6 +1582,11 @@
    "file": "bad-delta16-version6.lzr",
    "expect": "unsupported",
    "description": "DELTA16 flag in a version 6 frame (defined for version 7 only)"
+  },
+  {
+   "file": "bad-chunked-version6.lzr",
+   "expect": "unsupported",
+   "description": "CHUNKED flag in a version 6 frame (defined for version 7 only)"
   },
   {
    "file": "bad-wlog17.lzr",
@@ -1590,6 +1767,51 @@
    "file": "bad-type4-short.lzr",
    "expect": "corrupt",
    "description": "type 4 payload one byte short"
+  },
+  {
+   "file": "bad-t7-noflag.lzr",
+   "expect": "unsupported",
+   "description": "type 7 block in a frame without the CHUNKED flag"
+  },
+  {
+   "file": "bad-t7-flag2.lzr",
+   "expect": "corrupt",
+   "description": "type 7 chunk flag 2"
+  },
+  {
+   "file": "bad-t7-first-continuation.lzr",
+   "expect": "corrupt",
+   "description": "type 7 continuation with no open chunk"
+  },
+  {
+   "file": "bad-t7-state12.lzr",
+   "expect": "corrupt",
+   "description": "type 7 chunk start, state 12"
+  },
+  {
+   "file": "bad-t7-rep-zero.lzr",
+   "expect": "corrupt",
+   "description": "type 7 chunk start, rep[2] = 0"
+  },
+  {
+   "file": "bad-t7-short-start.lzr",
+   "expect": "corrupt",
+   "description": "type 7 chunk start shorter than 14 bytes"
+  },
+  {
+   "file": "bad-t7-continuation-after-stored.lzr",
+   "expect": "corrupt",
+   "description": "type 7 continuation after a stored block (which closed the chunk)"
+  },
+  {
+   "file": "bad-t7-continuation-reset.lzr",
+   "expect": "corrupt",
+   "description": "type 7 continuation on a reset point (which closes the chunk)"
+  },
+  {
+   "file": "bad-t7-short.lzr",
+   "expect": "corrupt",
+   "description": "type 7 payload one byte short"
   }
  ]
 }

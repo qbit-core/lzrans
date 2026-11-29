@@ -45,6 +45,7 @@ struct lzr_cctx {
                               match extension stops there), else 0       */
     uint32_t *head;        /* levels 9-11 (tree): buffer index + 1; levels 1-8 (row
                             * slots): base + buffer index + 1 (see slide()); 0 = empty */
+    uint64_t slid;         /* bytes slid out of buf (buf[0] = content byte slid) */
     size_t base;           /* levels 1-8: bytes slid out since the last rebase */
     uint8_t *rtag, *rhead; /* row finder: 8-bit tags (head[] holds the
                             * positions) and each row's newest slot       */
@@ -62,8 +63,16 @@ struct lzr_cctx {
     int have_stats;
     int threads;           /* match-finder threads (levels 9-11)          */
     size_t bt_maxdist;     /* farthest tree node followed (see opt_init)   */
-    int adaptive;          /* emit block type 4 (token range coding)        */
+    int adaptive;          /* token range coding: 1 = block type 4, 2 = type 7 */
     tok_model *tm;         /* [0] = live model, [1] = copy for rollback     */
+    /* block type 7: model (live, rollback), the open chunk's known map and
+     * start (content offset), and the chunk size; tm keeps the type 4 model
+     * of the same tokens, which the parser prices from */
+    tok7_model *t7;
+    uint8_t *t7k, *t7scr;  /* known map; scratch for the type 4 pricing pass */
+    uint64_t t7cs;
+    int t7open;
+    size_t t7chunk;
     /* block type 5: tables the decoder holds (repeat modes), and copies
      * for the stored-block rollback */
     huf_table *huf;        /* [0] live, [1] rollback                        */

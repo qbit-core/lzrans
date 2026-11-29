@@ -1,4 +1,4 @@
-.TH LZR 1 "2026-11-29" "lzr 0.16.0" "User Commands"
+.TH LZR 1 "2026-11-29" "lzr 0.17.0" "User Commands"
 .SH NAME
 lzr, unlzr, lzrcat \- compress or decompress .lzr files (LZR 1.0)
 .SH SYNOPSIS
@@ -75,14 +75,20 @@ does not depend on
 .I N
 > 1). Decompression with
 .I N
-> 1 decodes segments and blocks in parallel when the input is a regular file
+> 1 decodes level 11 chunks, segments and blocks in parallel when the input is a regular file
 whose frames record their size.
 .TP
 .BI \-\-segment= SIZE
 Start a new independent segment every
 .I SIZE
 bytes (suffixes K, M, G; at least 1MiB; 0 = off) so that the output can be
-decompressed in parallel. Default: 48MiB at levels 9\-11, off otherwise.
+decompressed in parallel. Default: 48MiB at levels 9\-10, off otherwise.
+.TP
+.BI \-\-chunk= SIZE
+Level 11: code the content as block type 7 chunks of \fISIZE\fR bytes
+(1MiB..32MiB, default 16MiB), which decompress in parallel without the
+ratio loss of segments; frames need a decoder of format 1.2 or later.
+\fB0\fR writes block type 4 instead (format 1.0, one-thread decoding).
 .TP
 .BI \-\-window\-log= N
 Match window of 2^\fIN\fR bytes, \fIN\fR = 18..26 (default by level; levels

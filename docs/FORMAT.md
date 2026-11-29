@@ -1,12 +1,14 @@
 # The LZR compressed data format
 
-**Version 1.1** (frame version 7). Also defines how to read legacy frame versions 5 and 6 (Appendix C).
+**Version 1.2** (frame version 7). Also defines how to read legacy frame versions 5 and 6 (Appendix C).
 
 **1.1 (additive):** the DELTA16 flag (bit 3) and the 16-bit delta filter (section 8.2). A 1.0 decoder rejects frames with this flag as *unsupported*, as section 12 requires; every frame a 1.0 decoder accepts means the same in 1.1.
 
+**1.2 (additive):** the CHUNKED flag (bit 4) and block type 7, *chunked tokens* (section 7.7): type 4 coding cut into chunks that can be entropy-decoded in parallel while matches still reach the whole window. Older decoders reject frames with this flag as *unsupported*; every frame a 1.1 decoder accepts means the same in 1.2.
+
 **Status:** frozen once this document is merged. From then on, the format changes only as section 12 allows: new block types and features are added behind a feature flag or a new version number, and nothing a 1.0 decoder accepts changes meaning. Appendix A records the decisions taken for the freeze.
 
-A second decoder, `tools/refdec.py` (pure Python, about 730 lines), was written from this document alone. It decodes every golden vector in `tests/vectors/` (section 13) and everything the current encoder produces at levels -3 to 11, with the same result as the C decoder (`src/lzrans/dec.c`). Treat any difference between this text, `refdec.py` and `dec.c` as a bug.
+A second decoder, `tools/refdec.py` (pure Python, about 900 lines), was written from this document alone. It decodes every golden vector in `tests/vectors/` (section 13) and everything the current encoder produces at levels -3 to 11, with the same result as the C decoder (`src/lzrans/dec.c`). Treat any difference between this text, `refdec.py` and `dec.c` as a bug.
 
 ---
 
@@ -22,12 +24,13 @@ frame  = header  block*  end-block
 * **Blocks** (section 3.2) each decode to at most 256 KiB of content. Blocks are decoded in order. A block may copy bytes from earlier blocks, up to the window size back. A block may also reuse coding tables or model state left by earlier blocks. A block marked as a **reset point** (section 5.5) depends on nothing before it, so the stretch from one reset point to the next can be decoded on its own: in parallel, or after a seek. **Skippable blocks** (section 3.2) carry data that does not change the content.
 * The **end block** carries a checksum of the content (section 9).
 
-Most of the format is LZ77: sequences of *literal bytes* and *matches* that copy bytes from the decoded output. There are three ways to code a block:
+Most of the format is LZ77: sequences of *literal bytes* and *matches* that copy bytes from the decoded output. There are four ways to code a block:
 
 | Type | Name | Coding | Written by |
 |---|---|---|---|
 | 0 | stored | raw bytes | any level, when coding does not help |
-| 4 | tokens | LZMA-style adaptive binary range coding of literals and matches | level 11 |
+| 4 | tokens | LZMA-style adaptive binary range coding of literals and matches | level 11 with `chunk=0` (before 1.2: level 11) |
+| 7 | chunked tokens | type 4 coding in chunks that entropy-decode independently (since 1.2) | level 11 |
 | 5 | sequences | canonical Huffman literals + tANS-coded (literal length, match length, offset) sequences | levels -3 to 10 |
 | 6 | context sequences | as type 5, but each literal uses one of up to 8 Huffman tables, picked by the byte before it | levels 9 and 10 |
 
@@ -78,9 +81,10 @@ The header is 8 bytes long, or 16 if it carries `content_size`.
 | 1 | 0x02 | SIZE | the header carries `content_size` |
 | 2 | 0x04 | X86 | the content went through the x86 filter (section 8.1) |
 | 3 | 0x08 | DELTA16 | the content went through the 16-bit delta filter (section 8.2). Since 1.1; version 7 only |
-| 4-7 | 0xF0 | | reserved for required features (section 12) |
+| 4 | 0x10 | CHUNKED | the frame may contain blocks of type 7 (section 7.7). Since 1.2; version 7 only |
+| 5-7 | 0xE0 | | reserved for required features (section 12) |
 
-A decoder MUST reject a frame as *unsupported* if any flag other than SIZE, X86 or DELTA16 is set (that includes ENCRYPTED), or if DELTA16 is set in a frame of version 5 or 6. A frame with both X86 and DELTA16 set is corrupt. (A 1.0 decoder rejects DELTA16 frames as *unsupported*.)
+A decoder MUST reject a frame as *unsupported* if any flag other than SIZE, X86, DELTA16 or CHUNKED is set (that includes ENCRYPTED), or if DELTA16 or CHUNKED is set in a frame of version 5 or 6. A frame with both X86 and DELTA16 set is corrupt. (A 1.0 decoder rejects DELTA16 frames, and a 1.1 decoder CHUNKED frames, as *unsupported*.) CHUNKED does not change the content; a frame may set it without using type 7.
 
 **window_log.** The window size is `W = 2^window_log`, from 256 KiB to 2 GiB. A match MUST NOT reach more than `W` bytes back (section 5.4). A decoder MUST reject `window_log` outside 18..31 as corrupt. Decoders need about `W + BLOCK_MAX` bytes of history (section 11). An encoder SHOULD use the smallest `window_log` that covers the content when the size is known.
 
@@ -109,7 +113,7 @@ offset size field
 | bit 7 = 1 | **skippable block**. The decoder skips its payload. Bits 0-6 name the kind of data (section 12.2). |
 | bit 7 = 0 | a data block: bits 0-5 are the **block type**, bit 6 is the **reset** bit (section 5.5) |
 
-Block types: 0 stored, 2 end, 4 tokens, 5 sequences, 6 context sequences. Types 1 and 3 belonged to pre-release formats and are invalid. Types 7-63 are reserved for newer formats.
+Block types: 0 stored, 2 end, 4 tokens, 5 sequences, 6 context sequences, 7 chunked tokens (since 1.2, only in frames with the CHUNKED flag). Types 1 and 3 belonged to pre-release formats and are invalid. Types 8-63 are reserved for newer formats.
 
 #### 3.2.2 Checks
 
@@ -117,12 +121,12 @@ These checks use only the header, so a decoder can make them before the payload 
 
 1. as corrupt if `raw_len > BLOCK_MAX` or `comp_len > COMP_MAX`;
 2. skippable block: as corrupt if `raw_len != 0`; otherwise it skips `comp_len` bytes, and nothing else changes;
-3. as *unsupported* if the block type is 7..63;
+3. as *unsupported* if the block type is 8..63, or 7 in a frame without the CHUNKED flag;
 4. as corrupt if the block type is 1 or 3;
 5. as corrupt if:
    * the type is 2 (end) with the reset bit set, or `raw_len != 0`, or `comp_len != 4`;
    * the type is 0 and `comp_len != raw_len`;
-   * the type is 4, 5 or 6 and `raw_len == 0` or `comp_len > raw_len`.
+   * the type is 4, 5, 6 or 7 and `raw_len == 0` or `comp_len > raw_len`.
 
 A data block's payload MUST decode to exactly `raw_len` bytes. Sections 6, 7 and 10 give the other checks.
 
@@ -130,13 +134,13 @@ A data block's payload MUST decode to exactly `raw_len` bytes. Sections 6, 7 and
 
 **Type 2, end.** The payload is a `u32`: the low 32 bits of the XXH64 checksum of the content (section 9). The frame ends right after this block. Any bytes after it are not part of the frame (section 10.3).
 
-**Types 4, 5 and 6** are defined in sections 6 and 7.
+**Types 4, 5, 6 and 7** are defined in sections 6 and 7.
 
 ### 3.3 Content and history
 
 The blocks decode to the **decoded stream**. If neither filter flag (X86, DELTA16) is set, the decoded stream is the content. If one is set, the decoded stream is the *filtered* content, and the content is found by running that filter's inverse (section 8) over the whole decoded stream.
 
-Everything that refers to earlier output works on the decoded stream: match copies, the "previous byte" contexts of types 4 and 6, and the "match byte" of type 4. The content size and the checksum are about the content.
+Everything that refers to earlier output works on the decoded stream: match copies, the "previous byte" contexts of types 4, 6 and 7, and the "match byte" of types 4 and 7. The content size and the checksum are about the content.
 
 ## 4. Bit streams
 
@@ -177,8 +181,9 @@ Some state lives for the whole frame. It starts at the values below when the fra
 | context literal tables | none | type 6, mode 0 (6.6) |
 | tANS tables for LL, ML, OF | none | types 5 and 6, table mode 0 (6.4) |
 | type 4 model and state | section 7.2 | type 4 |
+| type 7 chunk (open or not; its model, state, start, known map) | none open | type 7; closed by any other data block (7.7) |
 
-Stored blocks and end blocks change none of this, and skippable blocks change nothing at all. A reset point (5.5) sets all of it back to the initial values. Block types share state: a type 5 block after a type 4 block sees the repeat offsets the type 4 block left. Types 5 and 6 share the tANS tables. The type 5 Huffman table survives type 6 blocks, and the type 6 tables survive type 5 blocks.
+Stored blocks and end blocks change none of this (except that a stored block closes the type 7 chunk), and skippable blocks change nothing at all. A reset point (5.5) sets all of it back to the initial values. Block types share state: a type 5 block after a type 4 block sees the repeat offsets the type 4 block left. Types 5 and 6 share the tANS tables. The type 5 Huffman table survives type 6 blocks, and the type 6 tables survive type 5 blocks.
 
 ### 5.3 Repeat offsets
 
@@ -205,7 +210,7 @@ When `D < L` the copy overlaps itself, which repeats the last `D` bytes. A match
 
 A data block whose type byte has the reset bit set is a **reset point**. Before decoding it, the decoder:
 
-* sets every piece of state in 5.2 back to its initial value (repeat offsets 1, 4, 8; no Huffman, context or tANS tables; a fresh type 4 model, state 0);
+* sets every piece of state in 5.2 back to its initial value (repeat offsets 1, 4, 8; no Huffman, context or tANS tables; a fresh type 4 model, state 0; no open type 7 chunk);
 * sets `seg`, the start of the current **segment**, to the current decoded-stream position. At the start of the frame, `seg` is 0.
 
 Inside a segment, nothing before `seg` is used: a match may not reach before it (5.4), and every "previous byte" or "match byte" before `seg` reads as 0 or is corrupt as stated where it is used (6.6, 7.2, 7.4). The type 4 position context counts from `seg` (7.2). So a decoder can decode a segment knowing only where it starts in the frame, and segments can be decoded in parallel. Encoders do not have to emit reset points. A frame with reset points should carry a seek index (12.3) that lists them.
@@ -524,6 +529,50 @@ distance(len):
 
 The result `d0` is the distance minus 1. The block is corrupt if `d0 >= W`.
 
+### 7.7 Block type 7: chunked tokens
+
+Since 1.2. Type 7 is type 4 cut into **chunks** that can be entropy-decoded independently, while matches still copy from anywhere in the window. A chunk is a run of type 7 blocks: the first one starts it, the rest continue it. At a chunk start the model is fresh and the state and repeat offsets are written in the block; inside a chunk, literal contexts use only bytes that a decoder of this chunk alone can know. So a decoder can decode the tokens of every chunk in parallel, writing every byte that does not depend on earlier chunks, and then complete the other bytes chunk by chunk by repeating those matches (section 14).
+
+**Payload.**
+
+```
+offset size field
+0      1    flag        1 = chunk start, 0 = continuation; anything else is corrupt
+chunk start only:
+1      1    state       0..11
+2      12   rep[0..2]   u32 each, >= 1
+then        range-coded tokens (7.1) to the end of the payload
+```
+
+A chunk start is corrupt if `comp_len < 14`, `state > 11` or any `rep[i] == 0`. A continuation is corrupt if no chunk is open.
+
+**Chunks.** A chunk start opens a new chunk at the current decoded-stream position `cs`: it sets the repeat offsets (5.3) to `rep[0..2]` and the type 7 state to `state`, and starts a fresh type 7 model (all probabilities 2048). The chunk stays open until a data block that is not a type 7 continuation: any block of type 0, 4, 5 or 6, a type 7 chunk start, or a reset point (5.5) closes it. End and skippable blocks do not. A type 7 block is corrupt if it would make its chunk longer than `CHUNK_MAX = 2^25` bytes: `(decoded-stream position after the block) - cs > 2^25`. The repeat offsets are the shared ones of 5.2: type 7 updates them as type 4 does, and a later block of another type sees them.
+
+**Model.** The arrays of 7.2, plus `alit` and `ulit`, 8 × 768 each, all starting at 2048 at each chunk start. The model of type 7 is separate from the model of type 4. `pos` is the position in the chunk, `q = o - cs`, modulo 4.
+
+**Known bytes.** Every byte of the chunk is *known* or not. `known(q)` is defined as each byte is decoded, for chunk positions `q >= 0`:
+
+* a literal is known;
+* a byte copied by a match or short rep of distance `D` (5.4 copies byte by byte) is known if `D <= q` and the byte it copies, at chunk position `q - D`, is known. A byte copied from before the chunk start is unknown.
+
+Bytes before the chunk start are never known.
+
+**Tokens.** As in 7.4, with the type 7 model and state, and this literal step:
+
+```
+q = o - cs
+kprev = q > 0 and known(q - 1)
+if kprev: probs = (alit if s >= 7 else lit)[out[o - 1] >> 5]
+else:     probs = ulit[last >> 5]          # last: the chunk's previous literal, 0 at the start
+if s >= 7 and rep[0] <= q and known(q - rep[0]):
+  byte = matched literal (7.4) with mbyte = out[o - rep[0]]
+else:
+  byte = tree(probs, 8)
+output byte; last = byte; s = after literal
+```
+
+There is no "matched literal before segment start" check: the match byte is used only when it is known, which implies it lies in the chunk. Matches and short reps are as in 7.4, with the same checks (5.4); they may copy from before the chunk start, back to the segment start and up to `W` bytes. The range decoder rules of 7.1 apply to the payload after the chunk flag and header.
+
 ## 8. Filters
 
 At most one filter flag is set. Each filter maps any byte string to one of the same length, and its inverse is exact.
@@ -575,7 +624,7 @@ A frame has no other checksum: not for the header, not per block. Streaming deco
 
 | Kind | When |
 |---|---|
-| **unsupported** | version not 5, 6 or 7; a reserved flag set; block type 7-63 (version 7) |
+| **unsupported** | version not 5, 6 or 7; a reserved flag set; block type 8-63, or 7 without the CHUNKED flag (version 7) |
 | **memory limit** | `window_log` above the decoder's `max_window_log` (3.1); the frame may be valid |
 | **corrupt** | anything else this document calls corrupt, including a truncated frame |
 | **checksum** | the end block's checksum does not match |
@@ -602,12 +651,13 @@ A frame ends after its end block. What follows is outside the frame. The lzrans 
 |---|---|
 | content size | < 2^63 bytes |
 | block content | ≤ 2^18 bytes |
-| block payload | ≤ `raw_len` (types 4-6); ≤ 589824 bytes (any block) |
+| block payload | ≤ `raw_len` (types 4-7); ≤ 589824 bytes (any block) |
+| type 7 chunk | ≤ 2^25 bytes |
 | match distance | ≤ 2^window_log ≤ 2 GiB (default decoder limit 128 MiB) |
 | sequences per block | ≤ 131073 |
 | match length | type 5/6: ≤ 2^18; type 4 token: ≤ 273 |
 
-A decoder needs about `2^window_log + 2^18` bytes of history (the lzrans decoder allocates `2 * 2^window_log + 2^18` when it streams), plus one block of input. It can decode straight into the output buffer when the whole output is in memory, unless a filter flag is set. Tables take under 64 KiB, and the type 4 model about 15 KiB.
+A decoder needs about `2^window_log + 2^18` bytes of history (the lzrans decoder allocates `2 * 2^window_log + 2^18` when it streams), plus one block of input. It can decode straight into the output buffer when the whole output is in memory, unless a filter flag is set. Tables take under 64 KiB, and the type 4 model about 15 KiB. Type 7 needs the known map of one chunk (up to 2^25 bytes, or 2^22 as a bitmap) and a model of about 39 KiB; a parallel decoder needs one map per thread.
 
 ## 12. Versioning and extension
 
@@ -615,7 +665,7 @@ The rules below let the format grow without changing what a 1.0 decoder accepts.
 
 **Version byte.** 7 is LZR 1.0. A change that old decoders must not misread (a different meaning for existing bytes) needs a new version number. Decoders reject versions they do not know as *unsupported*. Versions 5 and 6 stay readable (Appendix C).
 
-**Required features.** A new block type that changes the content (for example the long-range dedup layer being prototyped) takes a number from 7-63 and a flag bit from 3-7 that frames using it MUST set. A 1.0 decoder then stops at the header with *unsupported*, before writing any output. If a decoder still meets an unknown type 7-63 (a frame without the flag), it reports *unsupported*, not *corrupt*, so users can tell "needs a newer decoder" from "damaged".
+**Required features.** A new block type that changes the content (for example the long-range dedup layer being prototyped) takes a number from 7-63 and a flag bit from 3-7 that frames using it MUST set. A 1.0 decoder then stops at the header with *unsupported*, before writing any output. If a decoder still meets an unknown type 7-63 (a frame without the flag), it reports *unsupported*, not *corrupt*, so users can tell "needs a newer decoder" from "damaged". Assigned so far: flag bit 3 DELTA16 (1.1, a filter, no block type); flag bit 4 CHUNKED with block type 7 (1.2). A type 7 block in a frame without CHUNKED is *unsupported*, as an unknown type would be.
 
 **Skippable blocks.** A type byte of 0x80 or more marks a skippable block (3.2.1). Its `raw_len` is 0, and decoders that do not know it skip `comp_len` bytes. Skippable blocks are for data that does not change the content: a seek index, a dedup manifest, encoder information. Kinds (bits 0-6) are assigned as they are defined:
 
@@ -653,9 +703,10 @@ so `comp_len = 16*n + 16`. Entry `i` describes segment `i`: `frame_offset` is th
 * `seg-*`: segment-mode encoder output with reset points and a seek index (12.3); `seg-index-bad-*`: frames whose 0x80 block is not a valid index, which decoders must ignore.
 * `hand-*`: built byte by byte by `tools/make_vectors.py`, for cases the encoder never writes. These are the initial repeat offsets and their reset, single-symbol tables with an empty bit stream, literal-only blocks, an empty stored block, a hand-coded Huffman section, a stored block between type 5 blocks that share tables, and a type 5 block that uses repeat offsets left by a type 4 block.
 * `bad-*`: invalid frames, one fault each, with the error kind: header fields, type bytes (unknown types are *unsupported*), reset and skippable misuse, block limits, a wrong checksum or content size, truncation, trailing data, bit streams not consumed exactly, malformed tANS or Huffman tables (including incomplete codes and a wrong stream 3 size), oversized extra-bit reads, and malformed type 4 payloads.
+* `enc-l11-t7-*`, `enc-stream-l11-t7`, `seg-l11-t7`, `hand-chunked-flag-only`, `hand-type7-then-type5`, `bad-t7-*`, `bad-chunked-version6`: block type 7 (7.7): several chunks, a stored block closing a chunk, delta16, every literal context kind, segments with chunks, the CHUNKED flag without type 7 blocks, a type 5 block after a chunk, and malformed chunk headers and continuations.
 * `v5-*`, `v6-*`: frames of the legacy versions, frozen when the format was version 6.
 
-1.1 replaced the vector `bad-flag-bit3` (bit 3 is now DELTA16) with `bad-flag-bit4`, and added `bad-flag-x86-delta16` (corrupt) and `bad-delta16-version6` (unsupported).
+1.1 replaced the vector `bad-flag-bit3` (bit 3 is now DELTA16) with `bad-flag-bit4`, and added `bad-flag-x86-delta16` (corrupt) and `bad-delta16-version6` (unsupported). 1.2 replaced `bad-flag-bit4` (bit 4 is now CHUNKED) with `bad-flag-bit5`.
 
 `tests/test_vectors.py` checks every vector with the C decoder (one-shot and streaming, including the error kind) and with `tools/refdec.py`. It also checks that the version 7 vectors cover every feature in this document. The vectors are frozen: `tools/make_vectors.py` adds new ones but keeps the committed bytes of existing ones.
 
@@ -664,8 +715,10 @@ so `comp_len = 16*n + 16`. Entry `i` describes segment `i`: `frame_offset` is th
 * A block is stored whenever its coded form would not be smaller than `raw_len`, which also keeps `comp_len <= raw_len` (3.2.2).
 * **Segment mode** (`compress(..., segment=S)`, `lzr_cctx_new_seg`): the decoded stream is cut every `S` bytes; each segment is compressed by a fresh encoder as a frame of its own, whose blocks are copied in with the reset bit set on the first one (not on the frame's first block). A seek index (12.3) follows the last segment when there are two or more. Because the segments are independent, the encoder compresses several at once with threads, and the output does not depend on the thread count. The window is the one for a whole segment. A content shorter than `S` gives exactly the frame written without segment mode.
 * The lzrans decoder (`decompress(..., threads=N)`) finds the reset points from the block headers and decodes segments in parallel; it does not need the seek index.
+* **Type 7 chunks** (level 11, `compress(..., chunk=C)`, default 16 MiB; `chunk=0` writes type 4 instead). A new chunk starts at the first block, after a stored block, and at the first block that would make the chunk longer than `C`; chunk starts are block starts. The parser prices tokens from a type 4 model run over the same tokens, as if every byte were known: pricing the type 7 contexts exactly made Silesia 0.17% larger, because a literal also makes later bytes known, which a parser looking at one position cannot see. Measured cost of 16 MiB chunks against type 4: Silesia +0.09%, enwik8 +0.58% (48 MiB segments: +0.38% and +1.0-2.6%).
+* **Decoding type 7 in parallel** (`decompress(..., threads=N)`, lzrans dec.c `t7_frame`): one pass over the block headers finds the chunks (and stored blocks between them). Each thread takes the next chunk and decodes its tokens into the output with a private known map, without reading anything before the chunk start: an unknown byte is not written, and every match that leaves an unknown byte is listed. Once a chunk and all chunks before it have been decoded, its listed matches are copied again in order, byte by byte where they overlap; the bytes after each match are already final, so these copies must not write past the match. Then the next chunk is complete. A decoder on one thread simply keeps the known map beside the output.
 * Blocks hold 256 KiB of input. The last block, and the halves made by cost-based block splitting (levels 7-10), are shorter.
-* Level 11 uses only types 4 and 0. Levels -3 to 8 use types 5 and 0. Levels 9 and 10 use types 5, 6 and 0, choosing type 6 for a block only when its literal section is at least 2% smaller.
+* Level 11 uses only types 7 and 0 (with `chunk=0`, types 4 and 0). Levels -3 to 8 use types 5 and 0. Levels 9 and 10 use types 5, 6 and 0, choosing type 6 for a block only when its literal section is at least 2% smaller.
 * With threads at levels -3 to 6, each 4 MiB job starts with fresh tables (mode 0) and does not count on the repeat offsets. The format is the same either way.
 * **Choosing delta16** (`filter="auto"`, `lzr --auto-filter`): the encoder compresses up to four 64 KiB pieces spread over the first write at level 0, as they are and delta-filtered, and sets DELTA16 if the filtered pieces are at least 4% smaller. On Silesia this picks x-ray and mr (level 11: +9.5% and +7.2%) and nothing else; on other data the filter costs 9-40%.
 
