@@ -32,8 +32,8 @@ jobs:
       fail-fast: false
       matrix:
         # ubuntu: manylinux + musllinux x86_64; ubuntu-arm: aarch64 (native runner);
-        # macos-14: arm64 + x86_64; windows: AMD64 (MSVC)
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14, windows-latest]
+        # macos-15 (Apple Silicon): arm64 native + x86_64 cross-built, tested under Rosetta; windows: AMD64 (MSVC)
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v3.1.4
