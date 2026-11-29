@@ -18,7 +18,7 @@
 #include "arc.h"
 
 #include "enc_internal.h"
-#if defined(__SSE2__) && !defined(LZR_NO_SIMD)
+#if (defined(__SSE2__) || defined(_M_X64)) && !defined(LZR_NO_SIMD)
 #include <emmintrin.h>
 #endif
 #if defined(LZR_TUNE) || defined(LZR_STATS)
@@ -230,7 +230,7 @@ static inline void hash_cache_clear(lzr_cctx *c)
 /* Bit k set where tags[k] == tag, k < R (R = 16, 32 or 64). */
 static inline uint64_t row_match_mask(const uint8_t *tags, uint8_t tag, unsigned R)
 {
-#if defined(__SSE2__) && !defined(LZR_NO_SIMD)
+#if (defined(__SSE2__) || defined(_M_X64)) && !defined(LZR_NO_SIMD)
     const __m128i t = _mm_set1_epi8((char)tag);
     uint64_t m = 0;
     for (unsigned k = 0; k < R; k += 16) {
@@ -245,7 +245,7 @@ static inline uint64_t row_match_mask(const uint8_t *tags, uint8_t tag, unsigned
 #endif
 }
 
-#define LZR_AINLINE inline __attribute__((always_inline))
+#define LZR_AINLINE LZR_FORCEINLINE
 /* rlog is a constant in each specialized copy (parse_block_r4/5/6) */
 static LZR_AINLINE void row_insert_upto_(lzr_cctx *c, size_t upto, const unsigned rlog)
 {
@@ -262,18 +262,18 @@ static LZR_AINLINE void row_insert_upto_(lzr_cctx *c, size_t upto, const unsigne
         /* the hash of i is normally cached (computed 8 positions earlier);
          * a real branch, so the miss path costs nothing in the common case */
         uint32_t h;
-        if (__builtin_expect(hcpos[i & 7] == i, 1)) h = hc[i & 7];
+        if (LZR_EXPECT(hcpos[i & 7] == i, 1)) h = hc[i & 7];
         else h = row_hash(buf + i, bits);
         const uint32_t row = h >> 8;
         const size_t ia = i + 8;   /* (takes the slot of i: read it first) */
-        if (__builtin_expect(ia < limit, 1)) {   /* ia + LZR_HASH_LEN <= end */
+        if (LZR_EXPECT(ia < limit, 1)) {   /* ia + LZR_HASH_LEN <= end */
             /* hash a position 8 ahead (real bytes only, so the result does
              * not depend on how input arrives), keep it, prefetch its row */
             uint32_t ha = row_hash(buf + ia, bits);
             hc[ia & 7] = ha; hcpos[ia & 7] = ia;
-            __builtin_prefetch(rtag + ((size_t)(ha >> 8) << rlog));
-            __builtin_prefetch(head + ((size_t)(ha >> 8) << rlog));
-            __builtin_prefetch(rhead + (ha >> 8));
+            lzr_prefetch(rtag + ((size_t)(ha >> 8) << rlog));
+            lzr_prefetch(head + ((size_t)(ha >> 8) << rlog));
+            lzr_prefetch(rhead + (ha >> 8));
         }
         unsigned slot = (rhead[row] - 1) & rmask;
         rhead[row] = (uint8_t)slot;
@@ -306,7 +306,7 @@ static LZR_AINLINE unsigned row_cands_(lzr_cctx *c, size_t p, size_t limit, mpai
         const uint32_t first = rd32(cur);
         size_t best = out[0].len ? out[0].len : LZR_MIN_MATCH - 1;
         while (m && tries--) {
-            unsigned k = (unsigned)__builtin_ctzll(m);
+            unsigned k = (unsigned)lzr_ctz64(m);
             m &= m - 1;
             size_t cp = (size_t)rpos[(hd + k) & (R - 1)] - 1 - base;
             size_t dist = p - cp;
@@ -408,7 +408,7 @@ static LZR_AINLINE match_t find_best(lzr_cctx *c, size_t p, size_t maxlen, const
         hits |= (unsigned)(ok & (rd32(cur - dd) == first)) << r;
     }
     for (; hits; hits &= hits - 1) {
-        uint32_t r = (uint32_t)__builtin_ctz(hits), d = reps[r];
+        uint32_t r = (uint32_t)lzr_ctz32(hits), d = reps[r];
         uint32_t len = (uint32_t)match_len(cur - d, cur, maxlen);
         int g = gain_of(len, r);
         if (len >= LZR_MIN_MATCH && g > best.gain) { best.len = len; best.off = r; best.gain = g; }
@@ -435,12 +435,12 @@ static LZR_AINLINE match_t find_best(lzr_cctx *c, size_t p, size_t maxlen, const
         for (int n = 0; n < 2; n++, q &= q - 1) {
             /* no branches: an empty mask or a dead slot only prefetches a
              * harmless address (prefetches never fault) */
-            size_t cq = (size_t)rpos[(hd + (unsigned)__builtin_ctzll(q | 1ull << 63)) & (R - 1)] - 1 - base;
-            __builtin_prefetch(buf + (cq < p ? cq : p));
+            size_t cq = (size_t)rpos[(hd + (unsigned)lzr_ctz64(q | 1ull << 63)) & (R - 1)] - 1 - base;
+            lzr_prefetch(buf + (cq < p ? cq : p));
         }
     }
     while (m && tries--) {
-        unsigned k = (unsigned)__builtin_ctzll(m);
+        unsigned k = (unsigned)lzr_ctz64(m);
         m &= m - 1;
         /* slot -> buffer index; an empty (0) or slid-out slot wraps to a
          * huge index. Slots are newest first, so the first one out of
@@ -504,9 +504,9 @@ static LZR_AINLINE size_t parse_block_(lzr_cctx *c, size_t bs, size_t be, size_t
 }
 
 #undef insert_upto
-static __attribute__((noinline)) size_t parse_block_r4(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 4); }
-static __attribute__((noinline)) size_t parse_block_r5(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 5); }
-static __attribute__((noinline)) size_t parse_block_r6(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 6); }
+static LZR_NOINLINE size_t parse_block_r4(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 4); }
+static LZR_NOINLINE size_t parse_block_r5(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 5); }
+static LZR_NOINLINE size_t parse_block_r6(lzr_cctx *c, size_t bs, size_t be, size_t *n) { return parse_block_(c, bs, be, n, 6); }
 
 /* ---- level 0: double-hash finder (zstd "dfast"-like) ----
  * Two direct-mapped tables of the newest position per hash: 8-byte
@@ -538,7 +538,7 @@ static void fast_fill(lzr_cctx *c, size_t from, size_t upto)
     for (size_t i = from; i < upto; i += 3) fast_put(c, i);
 }
 
-static __attribute__((noinline)) size_t parse_block_fast(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
+static LZR_NOINLINE size_t parse_block_fast(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
 {
     uint32_t *restrict sll = c->seq_ll, *restrict sml = c->seq_ml, *restrict sdi = c->seq_dist;
     uint8_t *restrict lits = c->lits;
@@ -648,7 +648,7 @@ static void fast1_fill(lzr_cctx *c, size_t from, size_t upto)
     for (size_t i = from; i < upto; i += 3) fast1_put(c, i);
 }
 
-static __attribute__((noinline)) size_t parse_block_fast1(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
+static LZR_NOINLINE size_t parse_block_fast1(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
 {
     uint32_t *restrict sll = c->seq_ll, *restrict sml = c->seq_ml, *restrict sdi = c->seq_dist;
     uint8_t *restrict lits = c->lits;
@@ -670,7 +670,7 @@ static __attribute__((noinline)) size_t parse_block_fast1(lzr_cctx *c, size_t bs
         const size_t nip = ip + accel + ((ip - anchor) >> FAST_STEP_LOG);
         const size_t hp = nip < ilimit ? nip : ip;   /* stay in the block */
         const uint32_t nh = hash6(rd64(buf + hp), hl), nidx = t[nh];
-        __builtin_prefetch(buf + (((size_t)nidx - 1 - base) < hp ? (size_t)nidx - 1 - base : hp));
+        lzr_prefetch(buf + (((size_t)nidx - 1 - base) < hp ? (size_t)nidx - 1 - base : hp));
         const uint32_t v = rd32(buf + ip);
         t[h] = (uint32_t)(base + ip + 1);
         const size_t cand0 = (size_t)idx - 1 - base;
@@ -1206,7 +1206,7 @@ static void slide(lzr_cctx *c)
 #define LZR_JOB_LOG 22        /* 4 MB jobs */
 #endif
 #if LZR_HAVE_THREADS
-#include <pthread.h>
+#include "thread.h"
 #endif
 
 typedef struct { lzr_cctx *c; const uint8_t *buf; size_t span, js, je; int r; } job_arg;   /* buf[js, je), positions < span */
@@ -1221,9 +1221,9 @@ struct lzr_batch {
     job_arg a[2 * LZR_MAX_THREADS];
     int nready, next, closed, nthr;
 #if LZR_HAVE_THREADS
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-    pthread_t tid[LZR_MAX_THREADS];
+    lzr_mutex_t mu;
+    lzr_cond_t cv;
+    lzr_thread_t tid[LZR_MAX_THREADS];
     struct { struct lzr_batch *b; lzr_cctx *w; lzr_buf *outs; } arg[LZR_MAX_THREADS];
 #endif
 };
@@ -1297,8 +1297,8 @@ static int jobs_setup(lzr_cctx *c)
         return LZR_ERR_NOMEM;
     }
 #if LZR_HAVE_THREADS
-    pthread_mutex_init(&bt->mu, NULL);
-    pthread_cond_init(&bt->cv, NULL);
+    lzr_mutex_init(&bt->mu);
+    lzr_cond_init(&bt->cv);
 #endif
     c->bt = bt;
     c->wk = wk;
@@ -1347,16 +1347,16 @@ static void job_compress(job_arg *a, lzr_cctx *w, lzr_buf *out)
 static void batch_work(struct lzr_batch *b, lzr_cctx *w, lzr_buf *outs)
 {
 #if LZR_HAVE_THREADS
-    pthread_mutex_lock(&b->mu);
+    lzr_mutex_lock(&b->mu);
     for (;;) {
-        while (b->next >= b->nready && !b->closed) pthread_cond_wait(&b->cv, &b->mu);
+        while (b->next >= b->nready && !b->closed) lzr_cond_wait(&b->cv, &b->mu);
         if (b->next >= b->nready) break;
         int j = b->next++;
-        pthread_mutex_unlock(&b->mu);
+        lzr_mutex_unlock(&b->mu);
         job_compress(&b->a[j], w, &outs[j]);
-        pthread_mutex_lock(&b->mu);
+        lzr_mutex_lock(&b->mu);
     }
-    pthread_mutex_unlock(&b->mu);
+    lzr_mutex_unlock(&b->mu);
 #else
     while (b->next < b->nready) { int j = b->next++; job_compress(&b->a[j], w, &outs[j]); }
 #endif
@@ -1375,14 +1375,14 @@ static void batch_free(struct lzr_batch *b)
 {
 #if LZR_HAVE_THREADS
     if (b->nthr) {
-        pthread_mutex_lock(&b->mu);
+        lzr_mutex_lock(&b->mu);
         b->closed = 1;
-        pthread_cond_broadcast(&b->cv);
-        pthread_mutex_unlock(&b->mu);
-        for (int t = 1; t < b->nthr; t++) pthread_join(b->tid[t], NULL);
+        lzr_cond_broadcast(&b->cv);
+        lzr_mutex_unlock(&b->mu);
+        for (int t = 1; t < b->nthr; t++) lzr_thread_join(b->tid[t]);
     }
-    pthread_mutex_destroy(&b->mu);
-    pthread_cond_destroy(&b->cv);
+    lzr_mutex_destroy(&b->mu);
+    lzr_cond_destroy(&b->cv);
 #endif
     free(b);
 }
@@ -1394,16 +1394,16 @@ static void batch_add_in(lzr_cctx *c, const uint8_t *buf, size_t span, size_t js
     job_arg *a = &b->a[b->nready];
     a->c = c; a->buf = buf; a->span = span; a->js = js; a->je = je; a->r = LZR_OK;
 #if LZR_HAVE_THREADS
-    pthread_mutex_lock(&b->mu);
+    lzr_mutex_lock(&b->mu);
     b->nready++;
-    pthread_cond_signal(&b->cv);
-    pthread_mutex_unlock(&b->mu);
+    lzr_cond_signal(&b->cv);
+    lzr_mutex_unlock(&b->mu);
     if (b->nthr == 0) {
         /* helpers wk[1..]: the caller is wk[0] and works once it closes */
         b->nthr = 1;
         for (int t = 1; t < c->threads; t++) {
             b->arg[t].b = b; b->arg[t].w = c->wk[t]; b->arg[t].outs = c->wout;
-            if (lzr_pthread_create(&b->tid[t], batch_thread, &b->arg[t]) != 0) break;
+            if (lzr_thread_create(&b->tid[t], batch_thread, &b->arg[t]) != 0) break;
             b->nthr = t + 1;
         }
     }
@@ -1456,14 +1456,14 @@ static int batch_run(lzr_cctx *c, lzr_buf *out)
     struct lzr_batch *b = c->bt;
     int n = b->nready;
 #if LZR_HAVE_THREADS
-    pthread_mutex_lock(&b->mu);
+    lzr_mutex_lock(&b->mu);
     b->closed = 1;
-    pthread_cond_broadcast(&b->cv);
-    pthread_mutex_unlock(&b->mu);
+    lzr_cond_broadcast(&b->cv);
+    lzr_mutex_unlock(&b->mu);
 #endif
     batch_work(b, c->wk[0], c->wout);
 #if LZR_HAVE_THREADS
-    for (int t = 1; t < b->nthr; t++) pthread_join(b->tid[t], NULL);
+    for (int t = 1; t < b->nthr; t++) lzr_thread_join(b->tid[t]);
 #endif
     b->nready = b->next = b->closed = b->nthr = 0;
     int r = LZR_OK;
@@ -1735,7 +1735,7 @@ typedef struct {
     int *errs;
     int next;
 #if LZR_HAVE_THREADS
-    pthread_mutex_t mu;
+    lzr_mutex_t mu;
 #endif
 } seg_job;
 
@@ -1762,9 +1762,9 @@ static void *seg_thread(void *p)
     for (;;) {
         int i;
 #if LZR_HAVE_THREADS
-        pthread_mutex_lock(&j->mu);
+        lzr_mutex_lock(&j->mu);
         i = j->next++;
-        pthread_mutex_unlock(&j->mu);
+        lzr_mutex_unlock(&j->mu);
 #else
         i = j->next++;
 #endif
@@ -1793,14 +1793,14 @@ static int seg_batch(lzr_cctx *c, const uint8_t *src, size_t len, lzr_buf *out)
     j.errs = (int *)calloc((size_t)j.k, sizeof(int));
     if (!j.outs || !j.errs) { free(j.outs); free(j.errs); return LZR_ERR_NOMEM; }
 #if LZR_HAVE_THREADS
-    pthread_t tid[LZR_MAX_THREADS];
+    lzr_thread_t tid[LZR_MAX_THREADS];
     int started = 0;
-    pthread_mutex_init(&j.mu, NULL);
+    lzr_mutex_init(&j.mu);
     for (int t = 1; t < nt; t++)
-        if (lzr_pthread_create(&tid[started], seg_thread, &j) == 0) started++;
+        if (lzr_thread_create(&tid[started], seg_thread, &j) == 0) started++;
     seg_thread(&j);
-    for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
-    pthread_mutex_destroy(&j.mu);
+    for (int t = 0; t < started; t++) lzr_thread_join(tid[t]);
+    lzr_mutex_destroy(&j.mu);
 #else
     seg_thread(&j);
 #endif

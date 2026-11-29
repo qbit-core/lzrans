@@ -10,7 +10,7 @@
  * input is split, so the bytes match a one-shot compress of the same data.
  */
 #include "core.h"
-#include <unistd.h>
+#include "thread.h"
 
 #define CS_FEED ((size_t)1 << 20)   /* compressor input piece */
 #define DS_FEED ((size_t)1 << 16)   /* decompressor input piece */
@@ -45,8 +45,8 @@ const char *lzr_error_string(int code)
 static int resolve_threads(int64_t t)
 {
     if (t > 0) return (int)t;
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    return n < 1 ? 1 : (n > LZR_THREADS_MAX ? LZR_THREADS_MAX : (int)n);
+    int n = lzr_cpu_count();
+    return n > LZR_THREADS_MAX ? LZR_THREADS_MAX : n;
 }
 
 /* Copy as much of the pending buffer into out as fits; 1 if some remains. */

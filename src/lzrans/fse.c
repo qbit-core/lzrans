@@ -51,13 +51,13 @@ int fse_build(fse_table *t)
     for (unsigned s = 0; s < t->alphabet; s++) {
         next[s] = t->norm[s];
         t->first[s] = (uint16_t)cum;
-        t->hbf[s] = t->norm[s] ? (uint8_t)(31 - __builtin_clz(t->norm[s])) : 0;
+        t->hbf[s] = t->norm[s] ? (uint8_t)(31 - lzr_clz32(t->norm[s])) : 0;
         /* the shift that puts X in [L, 2L) into [f, 2f) is
          * (X + (m << 16) - (f << m)) >> 16 with m = LOG - floor(log2(f - 1))
          * (m = LOG for f = 1): checked for every f and X */
         if (t->norm[s]) {
             uint32_t f = t->norm[s];
-            unsigned m = f == 1 ? FSE_LOG : FSE_LOG - (unsigned)(31 - __builtin_clz(f - 1));
+            unsigned m = f == 1 ? FSE_LOG : FSE_LOG - (unsigned)(31 - lzr_clz32(f - 1));
             t->dnb[s] = (m << 16) - (f << m);
             t->dfs[s] = (int32_t)cum - (int32_t)f;
         }
@@ -65,7 +65,7 @@ int fse_build(fse_table *t)
     }
     for (unsigned u = 0; u < FSE_L; u++) {
         unsigned s = spread[u], x = next[s]++;
-        unsigned nb = FSE_LOG - (31 - __builtin_clz(x));
+        unsigned nb = FSE_LOG - (31 - lzr_clz32(x));
         t->dt[u].sym = (uint8_t)s;
         t->dt[u].nb = (uint8_t)nb;
         t->dt[u].base = (uint16_t)((x << nb) - FSE_L);

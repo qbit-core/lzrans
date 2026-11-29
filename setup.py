@@ -6,8 +6,8 @@ decompress write straight into the result bytes object."""
 import glob
 import os
 import re
-import sys
 from setuptools import Extension, setup
+from setuptools.command.build_ext import build_ext
 
 
 def lib_version():
@@ -17,10 +17,24 @@ def lib_version():
     return ".".join(re.search(r"^#define LZR_LIB_VERSION_%s +(\d+)" % k, h, re.M).group(1) for k in ("MAJOR", "MINOR", "PATCH"))
 
 
-extra = ["/O2"] if sys.platform == "win32" else ["-O3", "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers"]
+# Flags by compiler, not platform: MSVC on Windows, GCC/Clang elsewhere and for MinGW.
+MSVC_FLAGS = ["/O2", "/std:c11", "/D_CRT_SECURE_NO_WARNINGS"]   # C11 for `restrict` (VS 2019 16.8+)
+GCC_FLAGS = ["-O3", "-std=gnu11", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers"]
+
+
+class BuildExt(build_ext):
+    def build_extensions(self):
+        msvc = self.compiler.compiler_type == "msvc"
+        for ext in self.extensions:
+            ext.extra_compile_args = MSVC_FLAGS if msvc else GCC_FLAGS
+            # threads: pthreads on POSIX; Windows (MSVC and MinGW) uses Win32 threads (thread.h)
+            ext.libraries = [] if os.name == "nt" else ["m", "pthread"]
+        super().build_extensions()
+
 
 setup(
     version=lib_version(),
+    cmdclass={"build_ext": BuildExt},
     ext_modules=[
         Extension(
             "lzrans._lzrans",
@@ -35,8 +49,6 @@ setup(
             ],
             depends=sorted(glob.glob("src/lzrans/*.h")) + ["include/lzr.h"],   # rebuild when a header changes
             include_dirs=["src/lzrans"],
-            extra_compile_args=extra,
-            libraries=[] if sys.platform == "win32" else ["m", "pthread"],
         )
     ],
 )

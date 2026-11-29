@@ -13,18 +13,164 @@
  * only). Exit status as xz: 0 ok, 1 error, 2 warning.
  */
 #define _GNU_SOURCE
+#if defined(_WIN32) && !defined(__USE_MINGW_ANSI_STDIO)
+#define __USE_MINGW_ANSI_STDIO 1     /* MinGW: C99 printf (%llu, %zu) */
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
+
+/* ---------------- platform layer: POSIX, or Windows (MSVC / MinGW) ----------------
+ * Windows: file names are UTF-8 internally (argv is rebuilt from the UTF-16
+ * command line) and converted back to UTF-16 for every file system call;
+ * stdin/stdout are switched to binary mode; input files are mapped with
+ * CreateFileMapping; only timestamps are copied to the output file. */
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <io.h>
+#include <shellapi.h>
+typedef struct _stat64 lzr_stat;
+#ifdef _MSC_VER
+typedef intptr_t ssize_t;
+#endif
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#ifndef STDIN_FILENO
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#endif
+#define O_NOCTTY 0
+#define PATH_SEP_OK(c) ((c) == '/' || (c) == '\\' || (c) == ':')
+
+static wchar_t *wide(const char *u8)
+{
+    int n = MultiByteToWideChar(CP_UTF8, 0, u8, -1, NULL, 0);
+    wchar_t *w = n > 0 ? malloc((size_t)n * sizeof *w) : NULL;
+    if (w && !MultiByteToWideChar(CP_UTF8, 0, u8, -1, w, n)) { free(w); w = NULL; }
+    if (!w) errno = ENOMEM;
+    return w;
+}
+static int p_open(const char *name, int flags, int mode)
+{
+    wchar_t *w = wide(name);
+    if (!w) return -1;
+    int fd = _wopen(w, flags | _O_BINARY | _O_NOINHERIT, mode ? (_S_IREAD | _S_IWRITE) : 0);
+    free(w);
+    return fd;
+}
+static int p_unlink(const char *name)
+{
+    wchar_t *w = wide(name);
+    if (!w) return -1;
+    int r = _wunlink(w);
+    free(w);
+    return r;
+}
+static int p_fstat(int fd, lzr_stat *st) { return _fstat64(fd, st); }
+static int p_close(int fd) { return _close(fd); }
+static int p_isatty(int fd) { return _isatty(fd); }
+static ssize_t p_read(int fd, void *p, size_t n) { return _read(fd, p, (unsigned)(n > INT_MAX ? INT_MAX : n)); }
+static ssize_t p_write(int fd, const void *p, size_t n) { return _write(fd, p, (unsigned)(n > INT_MAX ? INT_MAX : n)); }
+
+static const void *p_map(int fd, size_t len)
+{
+    HANDLE f = (HANDLE)_get_osfhandle(fd);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    HANDLE m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!m) return NULL;
+    const void *v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, len);
+    CloseHandle(m);   /* the view keeps the mapping alive */
+    return v;
+}
+static void p_unmap(const void *p, size_t len) { (void)len; UnmapViewOfFile(p); }
+
+static double now(void)
+{
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (double)c.QuadPart / (double)f.QuadPart;
+}
+static uint64_t phys_mem(void)
+{
+    MEMORYSTATUSEX m;
+    m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) ? (uint64_t)m.ullTotalPhys : 0;
+}
+
+/* Output file metadata: access and modification times of the input. */
+static void copy_meta(int ofd, const lzr_stat *st, const char *oname);
+static void time_to_ft(__time64_t t, FILETIME *ft)
+{
+    ULARGE_INTEGER u;
+    u.QuadPart = (ULONGLONG)(t * 10000000LL + 116444736000000000LL);
+    ft->dwLowDateTime = u.LowPart;
+    ft->dwHighDateTime = u.HighPart;
+}
+
+/* argv as UTF-8, from the UTF-16 command line */
+static char **utf8_argv(int *argc)
+{
+    int n = 0;
+    wchar_t **wv = CommandLineToArgvW(GetCommandLineW(), &n);
+    if (!wv) return NULL;
+    char **v = calloc((size_t)n + 1, sizeof *v);
+    for (int i = 0; v && i < n; i++) {
+        int k = WideCharToMultiByte(CP_UTF8, 0, wv[i], -1, NULL, 0, NULL, NULL);
+        if (k <= 0 || !(v[i] = malloc((size_t)k)) || !WideCharToMultiByte(CP_UTF8, 0, wv[i], -1, v[i], k, NULL, NULL)) {
+            v = NULL;   /* tiny leak on a failure that ends the program */
+            break;
+        }
+    }
+    LocalFree(wv);
+    if (v) *argc = n;
+    return v;
+}
+#else /* POSIX */
+#include <sys/mman.h>
 #include <unistd.h>
+typedef struct stat lzr_stat;
+#define PATH_SEP_OK(c) ((c) == '/')
+static int p_open(const char *name, int flags, int mode) { return open(name, flags, mode ? 0600 : 0); }
+static int p_unlink(const char *name) { return unlink(name); }
+static int p_fstat(int fd, lzr_stat *st) { return fstat(fd, st); }
+static int p_close(int fd) { return close(fd); }
+static int p_isatty(int fd) { return isatty(fd); }
+static ssize_t p_read(int fd, void *p, size_t n) { return read(fd, p, n); }
+static ssize_t p_write(int fd, const void *p, size_t n) { return write(fd, p, n); }
+static const void *p_map(int fd, size_t len)
+{
+    void *m = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (m == MAP_FAILED) return NULL;
+    madvise(m, len, MADV_SEQUENTIAL);
+    return m;
+}
+static void p_unmap(const void *p, size_t len) { munmap((void *)p, len); }
+static double now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec + t.tv_nsec * 1e-9;
+}
+static uint64_t phys_mem(void)
+{
+    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
+    return pages > 0 && psz > 0 ? (uint64_t)pages * (uint64_t)psz : 0;
+}
+static void copy_meta(int ofd, const lzr_stat *st, const char *oname);
+#endif
 
 #include "lzr.h"
 
@@ -56,7 +202,9 @@ static void msg(int level, const char *name, const char *fmt, ...)
     fputc('\n', stderr);
     va_end(ap);
 }
+#ifdef __GNUC__
 static void err(const char *name, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#endif
 static void err(const char *name, const char *fmt, ...)
 {
     va_list ap;
@@ -73,23 +221,16 @@ static void err(const char *name, const char *fmt, ...)
 static void on_signal(int s)
 {
     sig_seen = s;
-    if (out_path_live) unlink(out_path_live);
+    if (out_path_live) p_unlink(out_path_live);
     signal(s, SIG_DFL);
     raise(s);
-}
-
-static double now(void)
-{
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
 static int write_all(int fd, const void *p, size_t n)
 {
     const char *c = (const char *)p;
     while (n) {
-        ssize_t w = write(fd, c, n > ((size_t)1 << 30) ? ((size_t)1 << 30) : n);
+        ssize_t w = p_write(fd, c, n > ((size_t)1 << 30) ? ((size_t)1 << 30) : n);
         if (w < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -105,7 +246,7 @@ static ssize_t read_full(int fd, void *p, size_t n)
 {
     size_t got = 0;
     while (got < n) {
-        ssize_t r = read(fd, (char *)p + got, n - got);
+        ssize_t r = p_read(fd, (char *)p + got, n - got);
         if (r < 0) {
             if (errno == EINTR) continue;
             return -1;
@@ -187,9 +328,8 @@ done:
 
 static uint64_t mem_budget(void)
 {
-    long pages = sysconf(_SC_PHYS_PAGES), psz = sysconf(_SC_PAGESIZE);
-    if (pages <= 0 || psz <= 0) return (uint64_t)1 << 30;
-    return (uint64_t)pages * (uint64_t)psz / 2;
+    uint64_t m = phys_mem();
+    return m ? m / 2 : (uint64_t)1 << 30;
 }
 
 static int is_magic(const uint8_t *p, size_t n)
@@ -371,6 +511,29 @@ static int list_fd(const input *src, int header)
 
 /* ---------------- per-file driver ---------------- */
 
+/* Output file metadata as xz: permissions, group (best effort), times. */
+#ifdef _WIN32
+static void copy_meta(int ofd, const lzr_stat *st, const char *oname)
+{
+    FILETIME at, mt;
+    time_to_ft(st->st_atime, &at);
+    time_to_ft(st->st_mtime, &mt);
+    if (!SetFileTime((HANDLE)_get_osfhandle(ofd), NULL, &at, &mt)) warn(oname, "cannot set timestamps");
+}
+#else
+static void copy_meta(int ofd, const lzr_stat *st, const char *oname)
+{
+    if (fchown(ofd, (uid_t)-1, st->st_gid)) { /* not a member of the group: keep ours */ }
+    if (fchmod(ofd, st->st_mode & 07777)) warn(oname, "cannot set permissions: %s", strerror(errno));
+#ifdef __APPLE__
+    struct timespec ts[2] = {st->st_atimespec, st->st_mtimespec};
+#else
+    struct timespec ts[2] = {st->st_atim, st->st_mtim};
+#endif
+    if (futimens(ofd, ts)) warn(oname, "cannot set timestamps: %s", strerror(errno));
+}
+#endif
+
 static int has_suffix(const char *name)
 {
     size_t n = strlen(name), s = strlen(opt.suffix);
@@ -392,11 +555,12 @@ static void report(const char *name, const counts *ct, double secs)
 static void do_file(const char *name, int first)
 {
     input src = {0, NULL, 0, -1, name ? name : "(stdin)"};
-    struct stat st;
+    lzr_stat st;
     int use_stdout = opt.to_stdout || !name || opt.mode == M_TEST || opt.mode == M_LIST;
     char *oname = NULL;
     int ofd = -1;
     counts ct = {0, 0};
+    int remove_input = 0;
 
     if (name) {
         if (opt.mode == M_COMPRESS && !use_stdout && has_suffix(name) && !opt.force) {
@@ -407,12 +571,12 @@ static void do_file(const char *name, int first)
             warn(name, "unknown suffix, skipped (use -c or -S)");
             return;
         }
-        src.fd = open(name, O_RDONLY | O_NOCTTY);
+        src.fd = p_open(name, O_RDONLY | O_NOCTTY, 0);
         if (src.fd < 0) { err(name, "%s", strerror(errno)); return; }
     } else {
         src.fd = STDIN_FILENO;
     }
-    if (fstat(src.fd, &st)) { err(src.name, "%s", strerror(errno)); goto out; }
+    if (p_fstat(src.fd, &st)) { err(src.name, "%s", strerror(errno)); goto out; }
     if (name && !S_ISREG(st.st_mode) && !use_stdout) {
         warn(name, "not a regular file, skipped");
         goto out;
@@ -424,11 +588,10 @@ static void do_file(const char *name, int first)
     if (S_ISREG(st.st_mode)) {
         src.size = st.st_size;
         if (st.st_size > 0) {
-            void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, src.fd, 0);
-            if (m != MAP_FAILED) {
+            const void *m = (uint64_t)st.st_size <= SIZE_MAX ? p_map(src.fd, (size_t)st.st_size) : NULL;
+            if (m) {
                 src.map = m;
                 src.map_len = (size_t)st.st_size;
-                madvise(m, src.map_len, MADV_SEQUENTIAL);
             } else {
                 src.size = opt.mode == M_COMPRESS ? st.st_size : -1;   /* fall back to reads */
             }
@@ -438,7 +601,7 @@ static void do_file(const char *name, int first)
         list_fd(&src, first);
         goto out;
     }
-    if (opt.mode != M_COMPRESS && isatty(src.fd)) {
+    if (opt.mode != M_COMPRESS && p_isatty(src.fd)) {
         err(src.name, "compressed data not read from a terminal (use -f to force)");
         goto out;
     }
@@ -447,7 +610,7 @@ static void do_file(const char *name, int first)
         ofd = -1;
     } else if (use_stdout) {
         ofd = STDOUT_FILENO;
-        if (opt.mode == M_COMPRESS && isatty(ofd) && !opt.force) {
+        if (opt.mode == M_COMPRESS && p_isatty(ofd) && !opt.force) {
             err(NULL, "compressed data not written to a terminal (use -f to force)");
             goto out;
         }
@@ -462,8 +625,8 @@ static void do_file(const char *name, int first)
             memcpy(oname, name, n - s);
             oname[n - s] = 0;
         }
-        if (opt.force) unlink(oname);
-        ofd = open(oname, O_WRONLY | O_CREAT | O_EXCL | O_NOCTTY, 0600);
+        if (opt.force) p_unlink(oname);
+        ofd = p_open(oname, O_WRONLY | O_CREAT | O_EXCL | O_NOCTTY, 1);
         if (ofd < 0) {
             err(oname, "%s", strerror(errno));
             free(oname);
@@ -476,29 +639,24 @@ static void do_file(const char *name, int first)
     double t0 = now();
     int r = opt.mode == M_COMPRESS ? compress_fd(&src, ofd, &ct, oname ? oname : "(stdout)")
                                    : decompress_fd(&src, ofd, &ct, oname ? oname : "(stdout)");
-    if (!r && oname) {
-        /* metadata as xz: permissions, owner (best effort), times */
-        if (fchown(ofd, (uid_t)-1, st.st_gid)) { /* not a member of the group: keep ours */ }
-        if (fchmod(ofd, st.st_mode & 07777)) warn(oname, "cannot set permissions: %s", strerror(errno));
-        struct timespec ts[2] = {st.st_atim, st.st_mtim};
-        if (futimens(ofd, ts)) warn(oname, "cannot set timestamps: %s", strerror(errno));
-    }
-    if (oname && close(ofd)) {
+    if (!r && oname) copy_meta(ofd, &st, oname);
+    if (oname && p_close(ofd)) {
         if (!r) err(oname, "write error: %s", strerror(errno));
         r = -1;
     }
     if (oname) ofd = -1;
     if (r) {
-        if (oname) unlink(oname);
+        if (oname) p_unlink(oname);
     } else {
         report(src.name, &ct, now() - t0);
-        if (oname && !opt.keep && unlink(name)) warn(name, "cannot remove: %s", strerror(errno));
+        remove_input = oname && !opt.keep;   /* after the input is closed (Windows cannot remove open files) */
     }
     out_path_live = NULL;
     free(oname);
 out:
-    if (src.map) munmap((void *)src.map, src.map_len);
-    if (name && src.fd >= 0) close(src.fd);
+    if (src.map) p_unmap(src.map, src.map_len);
+    if (name && src.fd >= 0) p_close(src.fd);
+    if (remove_input && p_unlink(name)) warn(name, "cannot remove: %s", strerror(errno));
 }
 
 /* ---------------- options ---------------- */
@@ -603,8 +761,15 @@ static void set_threads(const char *v)
 
 int main(int argc, char **argv)
 {
-    const char *base = strrchr(argv[0], '/');
-    base = base ? base + 1 : argv[0];
+#ifdef _WIN32
+    char **uargv = utf8_argv(&argc);
+    if (uargv) argv = uargv;
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+#endif
+    const char *base = argv[0];
+    for (const char *q = argv[0]; *q; q++)
+        if (PATH_SEP_OK(*q)) base = q + 1;
     if (!strncmp(base, "unlzr", 5)) opt.mode = M_DECOMPRESS;
     if (!strncmp(base, "lzrcat", 6)) { opt.mode = M_DECOMPRESS; opt.to_stdout = 1; }
 
@@ -703,8 +868,12 @@ int main(int argc, char **argv)
 
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
+#ifdef SIGHUP
     signal(SIGHUP, on_signal);
+#endif
+#ifdef SIGPIPE
     signal(SIGPIPE, SIG_IGN);
+#endif
 
     if (nfiles == 0) files[nfiles++] = "-";
     for (int i = 0; i < nfiles; i++) {

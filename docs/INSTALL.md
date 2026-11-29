@@ -22,10 +22,10 @@ Binary wheels (no compiler needed):
 |---|---|---|
 | Linux (manylinux glibc 2.28+, musllinux 1.2+) | x86-64, aarch64 | 3.10-3.14 |
 | macOS 10.13+ (x86-64), 11+ (Apple silicon) | x86-64, arm64 | 3.10-3.14 |
-| Windows | (planned: next release step) | |
+| Windows 10+ | x86-64 (AMD64) | 3.10-3.14 |
 
-Elsewhere pip builds the source distribution, which needs a C11 compiler (GCC or
-Clang) and the Python headers:
+Elsewhere pip builds the source distribution, which needs a C11 compiler (GCC,
+Clang, or on Windows Visual Studio 2019 16.8+ / Build Tools) and the Python headers:
 
 ```sh
 pip install --no-binary lzrans lzrans      # force a source build
@@ -41,7 +41,8 @@ pytest
 
 ## liblzr and the lzr CLI
 
-Needs a C11 compiler, `make` or CMake 3.13+, and POSIX threads.
+Needs a C11 compiler and `make` or CMake 3.13+. Threads are POSIX threads, or
+Win32 threads on Windows (no extra library).
 
 ```sh
 make                       # build/c/liblzr.a, liblzr.so (.dylib on macOS), lzr, unlzr, lzrcat
@@ -57,6 +58,31 @@ cmake --build build/cmake -j
 ctest --test-dir build/cmake
 sudo cmake --install build/cmake
 ```
+
+### Windows
+
+The GitHub release has `lzr-X.Y.Z-windows-x64.zip` (`lzr.exe`, `unlzr.exe`,
+`lzrcat.exe`; no runtime DLLs needed). To build with Visual Studio 2019 16.8+ or the
+Build Tools (CMake ships with them):
+
+```bat
+cmake -B build\cmake
+cmake --build build\cmake --config Release
+ctest --test-dir build\cmake -C Release
+cmake --install build\cmake --config Release --prefix C:\lzr
+```
+
+With MinGW-w64 (MSYS2 UCRT64 or similar): `cmake -B build/cmake -G Ninja` (or
+`"MinGW Makefiles"`), then the same build steps. The library is `lzr.dll` + `lzr.lib`
+(import library) and `lzr_static.lib` with MSVC; `liblzr.dll`, `liblzr.dll.a` and
+`liblzr_static.a` with MinGW. The Makefile is POSIX only.
+
+On Windows `lzr` takes UTF-8 / Unicode file names, reads and writes standard input
+and output in binary mode, and copies the input's timestamps to the output file
+(not permissions or owner). Wildcards are not expanded by `lzr` itself; use a shell
+that expands them (PowerShell: `lzr -9 (Get-ChildItem *.log)`).
+
+### Installed files
 
 `make install` / `cmake --install` put `lzr.h`, the static and shared library
 (`liblzr.so.1`: the soname follows the major version), `lzr.pc` for pkg-config,

@@ -1,4 +1,4 @@
-# Wheels + sdist (cibuildwheel; configuration in pyproject.toml [tool.cibuildwheel]).
+# Wheels + sdist (cibuildwheel; configuration in pyproject.toml [tool.cibuildwheel]) + Windows CLI zip.
 #   pull requests touching build files, manual runs: build and test only (artifacts kept 14 days)
 #   tag push v*: also publish to PyPI (trusted publishing, "pypi" environment) and make a
 #                draft GitHub release with the wheels.  Nothing is published without a tag.
@@ -15,6 +15,8 @@ on:
       - "src/lzrans/**"
       - "include/**"
       - "lzrans/**"
+      - "cli/**"
+      - "CMakeLists.txt"
       - ".github/workflows/wheels.yml"
   workflow_dispatch:
 permissions:
@@ -30,8 +32,8 @@ jobs:
       fail-fast: false
       matrix:
         # ubuntu: manylinux + musllinux x86_64; ubuntu-arm: aarch64 (native runner);
-        # macos-14: arm64 + x86_64
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14]
+        # macos-14: arm64 + x86_64; windows: AMD64 (MSVC)
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-14, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: pypa/cibuildwheel@v3.1.4
@@ -60,10 +62,32 @@ jobs:
           name: sdist
           path: dist/*.tar.gz
           retention-days: 14
+  cli-windows:
+    # lzr.exe (static, MSVC) for the GitHub release; unlzr/lzrcat are copies.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: |
+          cmake -B build/cmake -DLZR_BUILD_SHARED=OFF -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          cmake --build build/cmake --config Release -j 4
+          ctest --test-dir build/cmake -C Release --output-on-failure
+          cmake --install build/cmake --config Release --prefix pkg
+      - name: Zip
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path include/lzr.h -Pattern '^#define LZR_LIB_VERSION_(MAJOR|MINOR|PATCH) +(\d+)' | ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
+          New-Item -ItemType Directory -Force cli | Out-Null
+          Compress-Archive -Path pkg/bin/*.exe, LICENSE, README.md -DestinationPath "cli/lzr-$v-windows-x64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-windows
+          path: cli/*.zip
+          retention-days: 14
   publish:
     # Runs only for a pushed tag v*; the "pypi" environment can require a manual approval.
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [wheels, sdist]
+    needs: [wheels, sdist, cli-windows]
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -74,8 +98,17 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: wheels-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: sdist
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: cli-windows
+          path: cli
       - name: Check tag matches package version
         run: |
           v="${GITHUB_REF_NAME#v}"
@@ -84,4 +117,4 @@ jobs:
       - name: Draft GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "lzrans $GITHUB_REF_NAME" --notes "See CHANGELOG.md."
+        run: gh release create "$GITHUB_REF_NAME" dist/* cli/* --repo "$GITHUB_REPOSITORY" --draft --verify-tag --title "lzrans $GITHUB_REF_NAME" --notes "See CHANGELOG.md."

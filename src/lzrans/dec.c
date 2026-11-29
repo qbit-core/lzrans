@@ -238,7 +238,7 @@ static inline void copy_lits(uint8_t *o, const uint8_t *lp, size_t ll)
         RC_TREE((l)->high, 8, v0_); out = 18 + v0_;                            \
     } while (0)
 
-static inline __attribute__((always_inline)) int decode_tokens_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
+static LZR_FORCEINLINE int decode_tokens_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
                                                                     const int exact)
 {
     arc_dec r;
@@ -362,11 +362,11 @@ static inline __attribute__((always_inline)) int decode_tokens_impl(lzr_dctx *d,
     if (err || ip != iend) return LZR_ERR_CORRUPT;
     return LZR_OK;
 }
-static __attribute__((noinline)) int decode_tokens_fast(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_tokens_fast(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_tokens_impl(d, in, avail, dst, raw, 0);
 }
-static __attribute__((noinline)) int decode_tokens_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_tokens_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_tokens_impl(d, in, avail, dst, raw, 1);
 }
@@ -396,7 +396,7 @@ static int t7rec_push(t7recs *R, size_t q, size_t len, size_t dist)
     return 0;
 }
 
-static inline __attribute__((always_inline)) int decode_t7_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
+static LZR_FORCEINLINE int decode_t7_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
                                                                 uint8_t *kq, size_t q0, const int exact, t7recs *rec)
 {
     arc_dec r;
@@ -541,15 +541,15 @@ static inline __attribute__((always_inline)) int decode_t7_impl(lzr_dctx *d, con
     if (err || ip != iend) return LZR_ERR_CORRUPT;
     return LZR_OK;
 }
-static __attribute__((noinline)) int decode_t7_fast(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
+static LZR_NOINLINE int decode_t7_fast(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
 {
     return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 0, NULL);
 }
-static __attribute__((noinline)) int decode_t7_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
+static LZR_NOINLINE int decode_t7_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0)
 {
     return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 1, NULL);
 }
-static __attribute__((noinline)) int decode_t7_p1(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0,
+static LZR_NOINLINE int decode_t7_p1(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw, uint8_t *kq, size_t q0,
                                                   int exact, t7recs *rec)
 {
     if (exact) return decode_t7_impl(d, in, avail, dst, raw, kq, q0, 1, rec);
@@ -571,7 +571,7 @@ static __attribute__((noinline)) int decode_t7_p1(lzr_dctx *d, const uint8_t *in
             lpos += (e_ >> 8) & 15;                                            \
             lctx = e_ >> 12;                                                   \
             lb += lpos >> 3; lpos &= 7;                                        \
-            if (__builtin_expect(lb > lbend, 0)) FAIL;                         \
+            if (LZR_EXPECT(lb > lbend, 0)) FAIL;                         \
         }                                                                      \
     } while (0)
 
@@ -580,7 +580,7 @@ static inline uint64_t ld64le_(const uint8_t *p)
     uint64_t v;
     memcpy(&v, p, 8);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    v = __builtin_bswap64(v);
+    v = lzr_bswap64(v);
 #endif
     return v;
 }
@@ -608,7 +608,7 @@ static void build_seq_tables(lzr_dctx *d, const int *rle, const unsigned *rsym, 
     }
 }
 
-static inline __attribute__((always_inline)) int decode_block5_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
+static LZR_FORCEINLINE int decode_block5_impl(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw,
                                                                     const int ctx, const int exact)
 {
     if (avail < 8) return LZR_ERR_CORRUPT;
@@ -681,7 +681,7 @@ static inline __attribute__((always_inline)) int decode_block5_impl(lzr_dctx *d,
     if (!bsize || !bstart[bsize - 1]) return LZR_ERR_CORRUPT;
     const uint8_t *bp = bstart + bsize - 8;
     uint64_t bc = fse_ld64(bp);
-    unsigned used = (unsigned)__builtin_clzll(bc) + 1;
+    unsigned used = (unsigned)lzr_clz64(bc) + 1;
 #define BGET(nb) ((uint32_t)(((bc << (used & 63)) >> 1) >> (63 - (nb))))
 #define BGET64(nb) (((bc << (used & 63)) >> 1) >> (63 - (nb)))
 #define BRELOAD()                                                              \
@@ -813,30 +813,30 @@ done:
     return LZR_OK;
 }
 
-static __attribute__((noinline)) int decode_block5_generic(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_block5_generic(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 0, 0);
 }
-static __attribute__((noinline)) int decode_block6_generic(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_block6_generic(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 1, 0);
 }
 /* writes nothing past dst + raw: the last block of a parallel segment */
-static __attribute__((noinline)) int decode_block5_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_block5_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 0, 1);
 }
-static __attribute__((noinline)) int decode_block6_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE int decode_block6_exact(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 1, 1);
 }
 
 #ifdef LZR_BMI2_DISPATCH
-static __attribute__((noinline)) LZR_TARGET_BMI2 int decode_block5_bmi2(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE LZR_TARGET_BMI2 int decode_block5_bmi2(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 0, 0);
 }
-static __attribute__((noinline)) LZR_TARGET_BMI2 int decode_block6_bmi2(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
+static LZR_NOINLINE LZR_TARGET_BMI2 int decode_block6_bmi2(lzr_dctx *d, const uint8_t *in, size_t avail, uint8_t *dst, size_t raw)
 {
     return decode_block5_impl(d, in, avail, dst, raw, 1, 0);
 }
@@ -1077,15 +1077,11 @@ int lzr_dctx_write(lzr_dctx *d, const uint8_t *src, size_t n, lzr_buf *out, size
  * last block of a segment is decoded without wildcopy past its end, since
  * those bytes belong to the next segment. The calling thread hashes the
  * segments in order as they finish, for the end block's checksum. */
-#ifndef LZR_HAVE_THREADS
-#if defined(_WIN32)
-#define LZR_HAVE_THREADS 0
-#else
-#define LZR_HAVE_THREADS 1
-#endif
+#ifndef LZR_HAVE_THREADS          /* -DLZR_HAVE_THREADS=0: single-threaded build */
+#define LZR_HAVE_THREADS 1        /* pthreads, or Win32 threads on Windows (thread.h) */
 #endif
 #if LZR_HAVE_THREADS
-#include <pthread.h>
+#include "thread.h"
 
 typedef struct { size_t off, len; uint64_t coff, clen; } pseg;
 
@@ -1097,8 +1093,8 @@ typedef struct {
     int nseg;
     uint8_t *obase;         /* output: content offset 0           */
     size_t ocap;            /* bytes usable from obase             */
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
+    lzr_mutex_t mu;
+    lzr_cond_t cv;
     int next;               /* next segment to take                */
     int *state;             /* per segment: 0 queued, 1 done, <0 error */
     int stop;
@@ -1160,15 +1156,15 @@ static void *pdec_thread(void *p)
     lzr_dctx *d = lzr_dctx_new();
     lzr_buf scratch = {0};
     for (;;) {
-        pthread_mutex_lock(&j->mu);
+        lzr_mutex_lock(&j->mu);
         int i = j->stop ? j->nseg : j->next++;
-        pthread_mutex_unlock(&j->mu);
+        lzr_mutex_unlock(&j->mu);
         if (i >= j->nseg) break;
         int r = d ? pdec_segment(d, j, i, &scratch) : LZR_ERR_NOMEM;
-        pthread_mutex_lock(&j->mu);
+        lzr_mutex_lock(&j->mu);
         j->state[i] = r ? r : 1;   /* the calling thread stops the rest at the first error in frame order */
-        pthread_cond_broadcast(&j->cv);
-        pthread_mutex_unlock(&j->mu);
+        lzr_cond_broadcast(&j->cv);
+        lzr_mutex_unlock(&j->mu);
     }
     free(scratch.p);
     lzr_dctx_free(d);
@@ -1223,8 +1219,8 @@ typedef struct {
     pseq **seqs;
     uint8_t *obase;
     uint64_t *coff;              /* content offset of each block            */
-    pthread_mutex_t mu;
-    pthread_cond_t cv_work, cv_main;
+    lzr_mutex_t mu;
+    lzr_cond_t cv_work, cv_main;
     int ent_next, exec_done, hash_done, hashing, stop;
     int nwait, main_wait;   /* workers / the caller waiting on cv_work / cv_main */
     int exact_last;         /* the last block writes nothing past its end */
@@ -1323,7 +1319,7 @@ static int pipe_pre(pblk *b, const uint8_t **huf, const uint8_t **fsrc)
 
 /* Entropy stage of a type 5/6 block: literals (type 5) into lits, the
  * sequences into sq. */
-static inline __attribute__((always_inline)) int pipe_ent_impl(pent *w, const pblk *b, uint8_t *lits, pseq *sq_out)
+static LZR_FORCEINLINE int pipe_ent_impl(pent *w, const pblk *b, uint8_t *lits, pseq *sq_out)
 {
     lzr_dctx *d = w->d;
     const uint8_t *in = b->pl;
@@ -1388,7 +1384,7 @@ static inline __attribute__((always_inline)) int pipe_ent_impl(pent *w, const pb
     if (!bsize || !bstart[bsize - 1]) return LZR_ERR_CORRUPT;
     const uint8_t *bp = bstart + bsize - 8;
     uint64_t bc = fse_ld64(bp);
-    unsigned used = (unsigned)__builtin_clzll(bc) + 1;
+    unsigned used = (unsigned)lzr_clz64(bc) + 1;
     int berr = 0;
 #define BGET(nb) ((uint32_t)(((bc << (used & 63)) >> 1) >> (63 - (nb))))
 #define BGET64(nb) (((bc << (used & 63)) >> 1) >> (63 - (nb)))
@@ -1444,12 +1440,12 @@ static inline __attribute__((always_inline)) int pipe_ent_impl(pent *w, const pb
     return LZR_OK;
 }
 
-static __attribute__((noinline)) int pipe_ent_generic(pent *w, const pblk *b, uint8_t *lits, pseq *sq)
+static LZR_NOINLINE int pipe_ent_generic(pent *w, const pblk *b, uint8_t *lits, pseq *sq)
 {
     return pipe_ent_impl(w, b, lits, sq);
 }
 #ifdef LZR_BMI2_DISPATCH
-static __attribute__((noinline)) LZR_TARGET_BMI2 int pipe_ent_bmi2(pent *w, const pblk *b, uint8_t *lits, pseq *sq)
+static LZR_NOINLINE LZR_TARGET_BMI2 int pipe_ent_bmi2(pent *w, const pblk *b, uint8_t *lits, pseq *sq)
 {
     return pipe_ent_impl(w, b, lits, sq);
 }
@@ -1473,7 +1469,7 @@ static int pipe_ent(pent *w, const pblk *b, uint8_t *lits, pseq *sq)
 
 /* Execute a type 5/6 block from its decoded sequences (the checks of
  * decode_block5_impl's EXEC_SEQ and end). */
-static inline __attribute__((always_inline)) int pipe_exec_impl(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sqs,
+static LZR_FORCEINLINE int pipe_exec_impl(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sqs,
                                                                 uint8_t *dst, const int ctx, const int exact)
 {
     const uint8_t *in = b->pl;
@@ -1542,25 +1538,25 @@ static inline __attribute__((always_inline)) int pipe_exec_impl(lzr_dctx *d, con
     return LZR_OK;
 }
 
-static __attribute__((noinline)) int pipe_exec5(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
+static LZR_NOINLINE int pipe_exec5(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
 {
     return pipe_exec_impl(d, b, lits, sq, dst, 0, 0);
 }
-static __attribute__((noinline)) int pipe_exec6(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
+static LZR_NOINLINE int pipe_exec6(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
 {
     return pipe_exec_impl(d, b, lits, sq, dst, 1, 0);
 }
 /* writes nothing past the block: the last block of a group of segments */
-static __attribute__((noinline)) int pipe_exec5_exact(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
+static LZR_NOINLINE int pipe_exec5_exact(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
 {
     return pipe_exec_impl(d, b, lits, sq, dst, 0, 1);
 }
-static __attribute__((noinline)) int pipe_exec6_exact(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
+static LZR_NOINLINE int pipe_exec6_exact(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
 {
     return pipe_exec_impl(d, b, lits, sq, dst, 1, 1);
 }
 #ifdef LZR_BMI2_DISPATCH
-static __attribute__((noinline)) LZR_TARGET_BMI2 int pipe_exec6_bmi2(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
+static LZR_NOINLINE LZR_TARGET_BMI2 int pipe_exec6_bmi2(lzr_dctx *d, const pblk *b, const uint8_t *lits, const pseq *sq, uint8_t *dst)
 {
     return pipe_exec_impl(d, b, lits, sq, dst, 1, 0);
 }
@@ -1616,17 +1612,17 @@ static void *pipe_thread(void *arg)
 {
     pworker *W = (pworker *)arg;
     ppipe *P = W->P;
-    pthread_mutex_lock(&P->mu);
+    lzr_mutex_lock(&P->mu);
     while (!P->stop) {
         if (!P->hashing && P->hash_done < P->exec_done) {   /* hash executed blocks, in order */
             int a = P->hash_done, e = P->exec_done;
             P->hashing = 1;
-            pthread_mutex_unlock(&P->mu);
+            lzr_mutex_unlock(&P->mu);
             pipe_hash(P, a, e);
-            pthread_mutex_lock(&P->mu);
+            lzr_mutex_lock(&P->mu);
             P->hash_done = e;
             P->hashing = 0;
-            if (P->main_wait) pthread_cond_signal(&P->cv_main);
+            if (P->main_wait) lzr_cond_signal(&P->cv_main);
             continue;
         }
         while (P->ent_next < P->nb && P->b[P->ent_next].state) P->ent_next++;
@@ -1634,20 +1630,20 @@ static void *pipe_thread(void *arg)
         if (i < P->nb && i < P->exec_done + P->nslot && W->w.d) {
             P->b[i].state = 1;
             P->ent_next++;
-            pthread_mutex_unlock(&P->mu);
+            lzr_mutex_unlock(&P->mu);
             int s = i % P->nslot;
             pipe_touch(P, i);
             int r = pipe_ent(&W->w, &P->b[i], P->lits[s], P->seqs[s]);
-            pthread_mutex_lock(&P->mu);
+            lzr_mutex_lock(&P->mu);
             P->b[i].state = r ? r : 2;
-            if (P->main_wait) pthread_cond_signal(&P->cv_main);
+            if (P->main_wait) lzr_cond_signal(&P->cv_main);
             continue;
         }
         P->nwait++;
-        pthread_cond_wait(&P->cv_work, &P->mu);
+        lzr_cond_wait(&P->cv_work, &P->mu);
         P->nwait--;
     }
-    pthread_mutex_unlock(&P->mu);
+    lzr_mutex_unlock(&P->mu);
     return NULL;
 }
 
@@ -1738,7 +1734,7 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
     pent me = {lzr_dctx_new(), NULL, {NULL, NULL, NULL}, {0, 0, 0}, 0};
     pworker *W = (pworker *)calloc((size_t)(nw > 0 ? nw : 1), sizeof(pworker));
     if (!d || !me.d || !W) r = r ? r : LZR_ERR_NOMEM;
-    pthread_t tid[64];
+    lzr_thread_t tid[64];
     int started = 0;
     if (!r) {
         d->version = version;
@@ -1748,18 +1744,18 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
         reset_state(d);         /* seg_start = coff0: a segment starts here */
         me.d->version = version;
         xxh64_init(&P.xs);
-        pthread_mutex_init(&P.mu, NULL);
-        pthread_cond_init(&P.cv_work, NULL);
-        pthread_cond_init(&P.cv_main, NULL);
+        lzr_mutex_init(&P.mu);
+        lzr_cond_init(&P.cv_work);
+        lzr_cond_init(&P.cv_main);
         for (int t = 0; t < nw; t++) {
             W[t].P = &P;
             W[t].w.d = lzr_dctx_new();   /* NULL: the worker only hashes */
             if (W[t].w.d) W[t].w.d->version = version;
-            if (lzr_pthread_create(&tid[started], pipe_thread, &W[t]) == 0) started++;
+            if (lzr_thread_create(&tid[started], pipe_thread, &W[t]) == 0) started++;
             else { lzr_dctx_free(W[t].w.d); W[t].w.d = NULL; }
         }
         for (int i = 0; i < nb && !r; i++) {
-            pthread_mutex_lock(&P.mu);
+            lzr_mutex_lock(&P.mu);
             while (P.b[i].state == 1) {
                 /* a worker has block i: decode a later queued one meanwhile */
                 while (P.ent_next < nb && P.b[P.ent_next].state) P.ent_next++;
@@ -1767,46 +1763,46 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
                 if (j < nb && j < P.exec_done + P.nslot) {
                     P.b[j].state = 1;
                     P.ent_next++;
-                    pthread_mutex_unlock(&P.mu);
+                    lzr_mutex_unlock(&P.mu);
                     int s = j % P.nslot;
                     pipe_touch(&P, j);
                     int rj = pipe_ent(&me, &P.b[j], P.lits[s], P.seqs[s]);
-                    pthread_mutex_lock(&P.mu);
+                    lzr_mutex_lock(&P.mu);
                     P.b[j].state = rj ? rj : 2;
                     continue;
                 }
                 P.main_wait = 1;
-                pthread_cond_wait(&P.cv_main, &P.mu);
+                lzr_cond_wait(&P.cv_main, &P.mu);
                 P.main_wait = 0;
             }
             int st = P.b[i].state;
             if (!st) P.b[i].state = 1;   /* nobody has it: decode it here */
-            pthread_mutex_unlock(&P.mu);
+            lzr_mutex_unlock(&P.mu);
             if (!st) {
                 int s = i % P.nslot;
                 st = pipe_ent(&me, &P.b[i], P.lits[s], P.seqs[s]);
                 st = st ? st : 2;
             }
             r = st < 0 ? st : pipe_exec(d, &P, i);
-            pthread_mutex_lock(&P.mu);
+            lzr_mutex_lock(&P.mu);
             P.exec_done = i + 1;
             /* wake a waiting worker: a slot is free, and maybe blocks to hash */
-            if (P.nwait) pthread_cond_signal(&P.cv_work);
-            pthread_mutex_unlock(&P.mu);
+            if (P.nwait) lzr_cond_signal(&P.cv_work);
+            lzr_mutex_unlock(&P.mu);
         }
         /* finish the hash here */
-        pthread_mutex_lock(&P.mu);
-        while (P.hashing && hash) { P.main_wait = 1; pthread_cond_wait(&P.cv_main, &P.mu); P.main_wait = 0; }
+        lzr_mutex_lock(&P.mu);
+        while (P.hashing && hash) { P.main_wait = 1; lzr_cond_wait(&P.cv_main, &P.mu); P.main_wait = 0; }
         P.stop = 1;
         int a = P.hash_done;
-        pthread_cond_broadcast(&P.cv_work);
-        pthread_mutex_unlock(&P.mu);
+        lzr_cond_broadcast(&P.cv_work);
+        lzr_mutex_unlock(&P.mu);
         if (!r && hash) pipe_hash(&P, a, nb);
-        for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
+        for (int t = 0; t < started; t++) lzr_thread_join(tid[t]);
         for (int t = 0; t < started; t++) lzr_dctx_free(W[t].w.d);
-        pthread_mutex_destroy(&P.mu);
-        pthread_cond_destroy(&P.cv_work);
-        pthread_cond_destroy(&P.cv_main);
+        lzr_mutex_destroy(&P.mu);
+        lzr_cond_destroy(&P.cv_work);
+        lzr_cond_destroy(&P.cv_main);
         /* on an error the hashers may have covered blocks that were never
          * fully decoded: the hash is meaningless then (MSan) */
         if (hash) *hash = r ? 0 : xxh64_digest(&P.xs);
@@ -1833,8 +1829,8 @@ typedef struct {
     int version, wlog, threads, exact, r, done;
     uint8_t *obase;
     uint64_t coff, clen;
-    pthread_mutex_t *mu;
-    pthread_cond_t *cv;
+    lzr_mutex_t *mu;
+    lzr_cond_t *cv;
 } pgroup;
 
 static void *pgroup_thread(void *p)
@@ -1842,11 +1838,11 @@ static void *pgroup_thread(void *p)
     pgroup *g = (pgroup *)p;
     int r = pipe_decode(g->src, g->n, g->pos, g->end, g->version, g->wlog, g->threads, g->obase + g->coff, g->coff, g->clen,
                         g->exact, NULL);
-    pthread_mutex_lock(g->mu);
+    lzr_mutex_lock(g->mu);
     g->r = r;
     g->done = 1;
-    pthread_cond_signal(g->cv);
-    pthread_mutex_unlock(g->mu);
+    lzr_cond_signal(g->cv);
+    lzr_mutex_unlock(g->mu);
     return NULL;
 }
 
@@ -1894,11 +1890,11 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
         return r ? r : want == (uint32_t)h ? LZR_OK : LZR_ERR_CHECKSUM;
     }
     pgroup g[64];
-    pthread_t tid[64];
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-    pthread_mutex_init(&mu, NULL);
-    pthread_cond_init(&cv, NULL);
+    lzr_thread_t tid[64];
+    lzr_mutex_t mu;
+    lzr_cond_t cv;
+    lzr_mutex_init(&mu);
+    lzr_cond_init(&cv);
     int started = 0;
     for (int i = 0; i < nseg; i++) {   /* nseg < threads <= 64 */
         pgroup *q = &g[i];
@@ -1910,7 +1906,7 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
         q->exact = i + 1 < nseg;
         q->obase = obase; q->coff = seg[i].coff; q->clen = seg[i].clen;
         q->mu = &mu; q->cv = &cv;
-        if (lzr_pthread_create(&tid[i], pgroup_thread, q) != 0) break;
+        if (lzr_thread_create(&tid[i], pgroup_thread, q) != 0) break;
         started++;
     }
     for (int i = started; i < nseg; i++) pgroup_thread(&g[i]);   /* could not start a thread */
@@ -1918,15 +1914,15 @@ static int pipe_frame(const uint8_t *src, size_t n, const pseg *seg, int nseg, i
     xxh64_init(&xs);
     r = LZR_OK;
     for (int i = 0; i < nseg; i++) {
-        pthread_mutex_lock(&mu);
-        while (!g[i].done) pthread_cond_wait(&cv, &mu);
-        pthread_mutex_unlock(&mu);
+        lzr_mutex_lock(&mu);
+        while (!g[i].done) lzr_cond_wait(&cv, &mu);
+        lzr_mutex_unlock(&mu);
         if (g[i].r) { r = g[i].r; break; }   /* the first failing segment in frame order */
         hash_upto(&xs, obase, delta, &done, &hashed, (size_t)(seg[i].coff + seg[i].clen), (size_t)total);
     }
-    for (int i = 0; i < started; i++) pthread_join(tid[i], NULL);
-    pthread_mutex_destroy(&mu);
-    pthread_cond_destroy(&cv);
+    for (int i = 0; i < started; i++) lzr_thread_join(tid[i]);
+    lzr_mutex_destroy(&mu);
+    lzr_cond_destroy(&cv);
     if (r) {
         for (int i = 0; i < nseg; i++) if (g[i].r == 1) return 1;   /* a malformed header anywhere: serial */
         return r;
@@ -1961,7 +1957,7 @@ typedef struct {
     size_t nu;
     uint8_t *obase;
     int wlog;
-    pthread_mutex_t mu;
+    lzr_mutex_t mu;
     size_t next, fixed;      /* next unit for phase 1; units complete */
     uint8_t *done1;          /* per unit: phase 1 finished            */
     int fixing, err;
@@ -2022,27 +2018,27 @@ static void *t7_thread(void *p)
     lzr_dctx *d = lzr_dctx_new();
     if (d) d->t7k = (uint8_t *)big_alloc(LZR_T7_CHUNK_MAX + LZR_SLACK, 0);
     for (;;) {
-        pthread_mutex_lock(&J->mu);
+        lzr_mutex_lock(&J->mu);
         if (!d || !d->t7k) J->err = LZR_ERR_NOMEM;
         size_t k = J->next;
-        if (J->err || k >= J->nu) { pthread_mutex_unlock(&J->mu); break; }
+        if (J->err || k >= J->nu) { lzr_mutex_unlock(&J->mu); break; }
         J->next++;
-        pthread_mutex_unlock(&J->mu);
+        lzr_mutex_unlock(&J->mu);
         int r = t7_phase1(d, J, &J->u[k]);
-        pthread_mutex_lock(&J->mu);
+        lzr_mutex_lock(&J->mu);
         if (r && !J->err) J->err = r;
         J->done1[k] = 1;
         /* phase 2 for every unit that is ready, in order, one thread at a time */
         while (!J->err && !J->fixing && J->fixed < J->nu && J->done1[J->fixed]) {
             size_t f = J->fixed;
             J->fixing = 1;
-            pthread_mutex_unlock(&J->mu);
+            lzr_mutex_unlock(&J->mu);
             t7_phase2(J, &J->u[f]);
-            pthread_mutex_lock(&J->mu);
+            lzr_mutex_lock(&J->mu);
             J->fixed++;
             J->fixing = 0;
         }
-        pthread_mutex_unlock(&J->mu);
+        lzr_mutex_unlock(&J->mu);
     }
     lzr_dctx_free(d);
     return NULL;
@@ -2109,14 +2105,14 @@ static int t7_frame(const uint8_t *src, size_t n, size_t pos, int wlog, int thre
         J.src = src; J.blk = blk; J.u = u; J.nu = nu; J.obase = obase; J.wlog = wlog;
         J.done1 = (uint8_t *)calloc(nu, 1);
         if (!J.done1) { ret = LZR_ERR_NOMEM; goto out; }
-        pthread_mutex_init(&J.mu, NULL);
+        lzr_mutex_init(&J.mu);
         int nt = threads < (int)nu ? threads : (int)nu, started = 0;
-        pthread_t tid[64];
+        lzr_thread_t tid[64];
         for (int t = 1; t < nt && t < 64; t++)
-            if (lzr_pthread_create(&tid[started], t7_thread, &J) == 0) started++;
+            if (lzr_thread_create(&tid[started], t7_thread, &J) == 0) started++;
         t7_thread(&J);
-        for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
-        pthread_mutex_destroy(&J.mu);
+        for (int t = 0; t < started; t++) lzr_thread_join(tid[t]);
+        lzr_mutex_destroy(&J.mu);
         free(J.done1);
         for (size_t i = 0; i < nu; i++) free(u[i].rec.r);
         if (J.err == LZR_ERR_NOMEM) { ret = LZR_ERR_NOMEM; goto out; }
@@ -2265,13 +2261,13 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     j.obase = out->p + out->len;
     j.ocap = out->cap - out->len;
     j.state = state;
-    pthread_mutex_init(&j.mu, NULL);
-    pthread_cond_init(&j.cv, NULL);
+    lzr_mutex_init(&j.mu);
+    lzr_cond_init(&j.cv);
     int nt = threads < nseg ? threads : nseg, started = 0;
-    pthread_t tid[64];
+    lzr_thread_t tid[64];
     if (nt > 64) nt = 64;
     for (int t = 0; t < nt; t++)
-        if (lzr_pthread_create(&tid[started], pdec_thread, &j) == 0) started++;
+        if (lzr_thread_create(&tid[started], pdec_thread, &j) == 0) started++;
     if (!started) pdec_thread(&j);
 
     /* hash the segments in order while the rest decode */
@@ -2280,10 +2276,10 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
     size_t done = 0, hashed = 0;
     r = LZR_OK;
     for (int i = 0; i < nseg && !r; i++) {
-        pthread_mutex_lock(&j.mu);
-        while (!state[i]) pthread_cond_wait(&j.cv, &j.mu);
+        lzr_mutex_lock(&j.mu);
+        while (!state[i]) lzr_cond_wait(&j.cv, &j.mu);
         int st = state[i];
-        pthread_mutex_unlock(&j.mu);
+        lzr_mutex_unlock(&j.mu);
         if (st < 0) {   /* report the first failing segment in frame order */
             r = st;
             break;
@@ -2291,13 +2287,13 @@ int lzr_decompress_mt(const uint8_t *src, size_t n, lzr_buf *out, int threads, i
         hash_upto(&xs, j.obase, delta, &done, &hashed, (size_t)(seg[i].coff + seg[i].clen), (size_t)total);
     }
     if (r) {   /* stop the others; an earlier segment's error wins */
-        pthread_mutex_lock(&j.mu);
+        lzr_mutex_lock(&j.mu);
         j.stop = 1;
-        pthread_mutex_unlock(&j.mu);
+        lzr_mutex_unlock(&j.mu);
     }
-    for (int t = 0; t < started; t++) pthread_join(tid[t], NULL);
-    pthread_mutex_destroy(&j.mu);
-    pthread_cond_destroy(&j.cv);
+    for (int t = 0; t < started; t++) lzr_thread_join(tid[t]);
+    lzr_mutex_destroy(&j.mu);
+    lzr_cond_destroy(&j.cv);
     free(seg);
     free(state);
     if (r) return r;

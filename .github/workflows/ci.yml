@@ -45,3 +45,46 @@ jobs:
         run: |
           pip install -e .[test]
           LZR_CLI=build/cmake/lzr pytest -q -p no:cacheprovider
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: liblzr + lzr (CMake, Visual Studio)
+        run: |
+          cmake -B build/cmake
+          cmake --build build/cmake --config Release -j 4
+          ctest --test-dir build/cmake -C Release --output-on-failure
+      - name: Python package (MSVC) + CLI tests
+        shell: bash
+        run: |
+          pip install -e .[test]
+          LZR_CLI=build/cmake/Release/lzr.exe pytest -q -p no:cacheprovider
+  windows-mingw:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-pytest
+            mingw-w64-ucrt-x86_64-python-setuptools
+      - name: liblzr + lzr (CMake, MinGW-w64 GCC)
+        run: |
+          cmake -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake
+          ctest --test-dir build/cmake --output-on-failure
+      - name: Python extension built with MinGW GCC + tests (incl. CLI byte identity)
+        run: |
+          python setup.py build_ext --inplace
+          LZR_CLI=build/cmake/lzr.exe python -m pytest -q -p no:cacheprovider

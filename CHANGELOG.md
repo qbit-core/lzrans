@@ -20,7 +20,11 @@ frozen with golden vectors and a reference decoder.
 - liblzr C library (`include/lzr.h`), xz-style `lzr` CLI (tar `-I lzr`), man page,
   pkg-config and CMake package files.
 - Fuzzing: libFuzzer harnesses, ClusterFuzzLite on pull requests, OSS-Fuzz files.
-- Packaging: binary wheels for Linux and macOS (x86-64, arm64), Python 3.10-3.14;
+- Windows support: Win32 threads (all threaded paths, same output as on Linux), MSVC
+  and MinGW-w64 builds (CMake, setup.py), `lzr.exe` with Unicode file names and
+  binary standard streams; Windows CI.
+- Packaging: binary wheels for Linux and macOS (x86-64, arm64) and Windows (x86-64),
+  Python 3.10-3.14, and a Windows CLI zip on the GitHub release;
   one version number shared by the package and the library (was 0.4.0.dev0 / 0.17.0).
 - liblzr soname is now `liblzr.so.1`.
 

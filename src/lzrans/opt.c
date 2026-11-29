@@ -24,7 +24,7 @@
 #include "enc_internal.h"
 #include <math.h>
 #if LZR_HAVE_THREADS
-#include <pthread.h>
+#include "thread.h"
 #endif
 
 #ifndef OPT_NUM
@@ -85,7 +85,7 @@ typedef struct {
     mcache mc[2];
     int cur;               /* cache holding the block being parsed           */
 #if LZR_HAVE_THREADS
-    pthread_t pend_tid;    /* background gather of the next block            */
+    lzr_thread_t pend_tid;    /* background gather of the next block            */
 #endif
     int pending, pend_err;
     size_t pend_bs, pend_be, pend_lim;
@@ -357,8 +357,8 @@ static unsigned bt_search(lzr_cctx *c, size_t p, size_t avail, uint32_t h, mpair
          * (tree node and string) while this node is compared. */
         {
             uint32_t a = pair[0], b = pair[1];
-            if (a) { __builtin_prefetch(son + (((a - 1) & wmask) << 1)); __builtin_prefetch(buf + a - 1 + len); }
-            if (b) { __builtin_prefetch(son + (((b - 1) & wmask) << 1)); __builtin_prefetch(buf + b - 1 + len); }
+            if (a) { lzr_prefetch(son + (((a - 1) & wmask) << 1)); lzr_prefetch(buf + a - 1 + len); }
+            if (b) { lzr_prefetch(son + (((b - 1) & wmask) << 1)); lzr_prefetch(buf + b - 1 + len); }
         }
 #endif
         if (pb[len] == cur[len]) {
@@ -415,7 +415,7 @@ static void *gather_worker_(void *arg)
         if (p + LZR_MIN_MATCH > j->lim_end) break;
         uint32_t h = hash_bt(c->buf + p, hlog);
         if (j->nparts > 1 && h % j->nparts != j->part) continue;
-        if (p + 12 <= j->lim_end) __builtin_prefetch(c->head + hash_bt(c->buf + p + 8, hlog));
+        if (p + 12 <= j->lim_end) lzr_prefetch(c->head + hash_bt(c->buf + p + 8, hlog));
         unsigned n = bt_search(c, p, j->lim_end - p, h, p >= j->bs ? tmp : NULL);
         if (!n) continue;
         if (j->n + n > j->cap) {
@@ -479,14 +479,14 @@ static int gather(lzr_cctx *c, mcache *st, size_t bs, size_t be, size_t lim_end)
         jobs[t].lim_end = lim_end; jobs[t].part = t; jobs[t].nparts = T; jobs[t].err = 0;
     }
 #if LZR_HAVE_THREADS
-    pthread_t tid[LZR_MAX_THREADS];
+    lzr_thread_t tid[LZR_MAX_THREADS];
     unsigned started = 0;
     for (unsigned t = 1; t < T; t++) {
-        if (lzr_pthread_create(&tid[t], gather_worker, &jobs[t]) != 0) break;
+        if (lzr_thread_create(&tid[t], gather_worker, &jobs[t]) != 0) break;
         started = t;
     }
     gather_worker(&jobs[0]);
-    for (unsigned t = 1; t <= started; t++) pthread_join(tid[t], NULL);
+    for (unsigned t = 1; t <= started; t++) lzr_thread_join(tid[t]);
     for (unsigned t = started + 1; t < T; t++) gather_worker(&jobs[t]);   /* thread start failed */
 #else
     for (unsigned t = 0; t < T; t++) gather_worker(&jobs[t]);
@@ -957,7 +957,7 @@ void opt_sync(lzr_cctx *c)
 #if LZR_HAVE_THREADS
     opt_state *st = (opt_state *)c->opt;
     if (st && st->pending == 1) {
-        pthread_join(st->pend_tid, NULL);
+        lzr_thread_join(st->pend_tid);
         st->pending = 2;             /* finished, result not consumed yet */
     }
 #else
@@ -989,7 +989,7 @@ size_t opt_parse_block(lzr_cctx *c, size_t bs, size_t be, size_t *nlit_out)
         st->pend_be = be + LZR_BLOCK_SIZE;
         st->pend_lim = gather_limit(c, st->pend_be);   /* read here: c->end changes */
         st->pend_err = 0;
-        if (lzr_pthread_create(&st->pend_tid, gather_async, st) == 0) st->pending = 1;
+        if (lzr_thread_create(&st->pend_tid, gather_async, st) == 0) st->pending = 1;
     }
 #endif
     if (!(c->lp.lite & OPT_LITE_NOSHORT)) short_matches(c, st, bs, be);
