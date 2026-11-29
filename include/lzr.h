@@ -1,7 +1,8 @@
 /*
  * lzr.h - public API of liblzr, the lzrans compression library.
  *
- * Writes LZR 1.0 frames (frame format version 7, docs/FORMAT.md) and reads
+ * Writes LZR 1.1 frames (frame format version 7, docs/FORMAT.md; 1.0 unless
+ * a delta16 filter is chosen) and reads
  * versions 5-7. The output of every function here is byte-identical to the
  * Python package (lzrans.compress / lzrans.Compressor) for the same
  * parameters.
@@ -35,13 +36,13 @@ extern "C" {
 
 /* ---- versions ---- */
 #define LZR_LIB_VERSION_MAJOR 0
-#define LZR_LIB_VERSION_MINOR 15
+#define LZR_LIB_VERSION_MINOR 16
 #define LZR_LIB_VERSION_PATCH 0
 #define LZR_LIB_VERSION_NUMBER (LZR_LIB_VERSION_MAJOR * 10000 + LZR_LIB_VERSION_MINOR * 100 + LZR_LIB_VERSION_PATCH)
-#define LZR_FORMAT_VERSION 7          /* frames written: LZR 1.0 */
+#define LZR_FORMAT_VERSION 7          /* frames written: LZR 1.1 (1.0 plus the DELTA16 flag) */
 
 LZR_API unsigned lzr_version_number(void);     /* LZR_LIB_VERSION_NUMBER of the linked library */
-LZR_API const char *lzr_version_string(void);  /* e.g. "0.15.0" */
+LZR_API const char *lzr_version_string(void);  /* e.g. "0.16.0" */
 
 /* ---- error codes ---- */
 enum {
@@ -69,6 +70,8 @@ LZR_API const char *lzr_error_string(int code);
 #define LZR_THREADS_MAX 16
 #define LZR_FILTER_NONE 0
 #define LZR_FILTER_X86  1             /* x86/x86-64 CALL filter (executables) */
+#define LZR_FILTER_DELTA16 2          /* 16-bit little-endian delta (sampled data: images, audio) */
+#define LZR_FILTER_AUTO 3             /* delta16 or none, chosen from samples of the input */
 
 /* ---- compression ---- */
 typedef struct lzr_cstream lzr_cstream;
@@ -82,7 +85,7 @@ typedef enum {
     LZR_C_SEGMENT,          /* reset interval in bytes for parallel decompression:
                                -1 = level default (48 MiB at levels 9-11, else off),
                                0 = off, else >= LZR_SEGMENT_MIN */
-    LZR_C_FILTER,           /* LZR_FILTER_NONE or LZR_FILTER_X86 */
+    LZR_C_FILTER,           /* LZR_FILTER_NONE, _X86, _DELTA16 or _AUTO */
     LZR_C_CONTENT_SIZE,     /* pledged content size, -1 = unknown (default). When known it is
                                stored in the frame header and the input must match it exactly. */
 } lzr_cparam;
@@ -179,6 +182,7 @@ typedef struct {
 } lzr_frame_info;
 #define LZR_FRAME_FLAG_SIZE 0x02u
 #define LZR_FRAME_FLAG_X86  0x04u
+#define LZR_FRAME_FLAG_DELTA16 0x08u
 #define LZR_FRAME_MAGIC_SIZE 4   /* "LZRN" */
 /* Parse a frame header at src. Returns LZR_OK, LZR_ERR_TRUNCATED when more
  * bytes are needed, or another LZR_ERR_* (LZR_ERR_CORRUPT: not a frame). */

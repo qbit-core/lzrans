@@ -82,6 +82,9 @@ check cmp -s s1.lzr s2.lzr
 "$LZR" -dc -T4 s1.lzr > q1; check cmp -s q1 text
 "$LZR" -dc -T0 s1.lzr > q2; check cmp -s q2 text
 "$LZR" -c --x86 -9 "$LZR" > x.lzr; "$LZR" -dc x.lzr > xb; check cmp -s xb "$LZR"
+"$LZR" -c --delta16 -3 "$LZR" > dl.lzr; "$LZR" -dc -T4 dl.lzr > dlb; check cmp -s dlb "$LZR"
+check sh -c "\"$LZR\" -l dl.lzr | grep -q delta16"
+"$LZR" -c --auto-filter -6 text > af.lzr; "$LZR" -c -6 text > nf.lzr; check cmp -s af.lzr nf.lzr   # text: no filter
 "$LZR" -c --window-log=18 -6 text > wl.lzr   # levels 9-11 use >= 2^20
 "$LZR" -dc --max-window-log=18 wl.lzr > wl; check cmp -s wl text
 expect 1 "$LZR" -dc --max-window-log=18 s1.lzr

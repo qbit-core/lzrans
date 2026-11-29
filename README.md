@@ -16,6 +16,7 @@ import lzrans
 blob = lzrans.compress(data, level=10)         # -3 (fastest) .. 10: fast decode; 11: best ratio
 blob = lzrans.compress(data, level=11, threads=4)  # faster (levels 9-11: same bytes)
 blob = lzrans.compress(exe_bytes, level=11, filter="x86")  # x86/x86-64 code
+blob = lzrans.compress(raw_image, level=11, filter="auto")  # delta16 when it helps (16-bit samples)
 assert lzrans.decompress(blob) == data         # ChecksumError on checksum mismatch
 assert lzrans.decompress(blob, threads=4) == data   # parallel: segments, or blocks (levels -3..10)
 blob = lzrans.compress(data, level=6, segment=16 << 20)  # reset points every 16 MiB (any level)
@@ -52,7 +53,7 @@ sudo make install        # PREFIX=/usr/local; lzr.h, liblzr, lzr.pc, man page
 `lzr` is used like `xz`: `lzr -9 -T4 file` writes `file.lzr` (input removed unless
 `-k`; mode and times kept), `lzr -d file.lzr` restores it, `-c` writes to standard
 output, `-t` tests, `-l` lists frames and segments. Levels `-0`..`-11` and
-`--fast=1..3`; `--segment=SIZE`, `--window-log=N`, `--x86`, `--max-window-log=N`.
+`--fast=1..3`; `--segment=SIZE`, `--window-log=N`, `--x86`, `--delta16`, `--auto-filter`, `--max-window-log=N`.
 Standard input and output work, so it plugs into tar and pipes:
 
 ```sh
@@ -95,6 +96,7 @@ from different threads. The Python extension compiles the same core sources.
 | Match finding | Levels -1..-3 (`enc.c` `parse_block_fast1`): greedy single-hash finder like zstd's "fast": one table of the newest position per 6-byte hash (8K-16K entries, cache-resident) over a 0.5-1 MB window; the table slot and candidate bytes of the next position are loaded before the current one is resolved, a miss advances by 1-4 bytes plus one per 256 literals, and 2 positions per match are indexed. Level 0 (`enc.c` `parse_block_fast`): greedy double-hash finder over a 4 MB window, like zstd's "dfast": one table of the newest position per 8-byte hash and one per 5-byte hash (64K entries each); repeat offset 0 is tried one byte ahead, a short match is replaced by a long one starting a byte later when there is one, matches are extended backwards into the literals, only searched positions and 3 positions per match are indexed, and the search step grows by one every 256 literals. Levels 1-6 (`enc.c`): row match finder over a 1-16 MB window: a 5-byte hash picks a row of the 16-64 most recent positions plus an 8-bit tag per slot; tags are compared 16 at a time (SSE2, scalar fallback) and only tag hits are checked, with rows prefetched ahead of insertion. 3 repeat offsets are probed first; lazy matching (depth 0-2). Levels 7-8 (`enc.c` `row_gather`): the same rows (32-64 slots, 16 MB window) searched at every position (16-32 slots) for matches of increasing length; a match found one byte earlier is carried over one byte shorter, and inside a match of 16+ bytes only 2 slots are tried. Levels 9-11 (`opt.c`): binary tree (BT4) over a 32-64 MB window (level 9: 32 MB, 10-11: 64 MB; smaller when the input size is known and smaller) collecting all match lengths per position. |
 | Parsing | Levels 7-11: price-based optimal parsing (forward DP over segments of up to 4096 positions, repeat offsets and coder state tracked per path). Levels 7-10 price with the static code lengths of the previous block's statistics; level 11 prices from a shadow copy of the adaptive model, advanced over the chosen tokens and re-tabulated per segment; a segment ends early (after >= 512 positions) where all paths meet. Besides tree matches the DP tries 2-3 byte matches at short distances, 1-byte "short rep" matches, and match + literal + rep0 / literal + rep0 combinations. Levels 7-8 skip the short matches, level 7 also the combinations, and both price every length only up to 12 (longer matches at full length). |
 | Filter | `x86.h` (opt-in, `filter="x86"`): CALL (E8) rel32 operands with displacement < 2^25 are rewritten as absolute targets (mod 2^26), so repeated calls become repeated bytes. Bijective and streaming (holds back <= 4 bytes); the checksum covers the original content. ~4% smaller on an x86-64 shared object. |
+| Filter | `filter.h` (opt-in, `filter="delta16"` or `"auto"`): little-endian 16-bit words replaced by their difference from the previous word (frame flag bit 3, format 1.1). Silesia x-ray +9.5%, mr +7.2% at level 11; other data gets worse, so `"auto"` tries both on four 64 KiB samples at level 0 and keeps the filter only at >= 4% gain. |
 | Threads | Levels -3..6: the input is cut into 4 MB jobs compressed independently (each first indexes the preceding window, or half of a 16 MB window; level 0 every third position of it); repeat offsets start unknown and the first block of a job builds new tables, so the format is unchanged. Threads take jobs as they finish; output is identical for any thread count > 1 and within ~0.1% of one thread. When `compress()` gets the whole input at once, the jobs read it in place (no copy) except the last ones, and the checksum is computed while the helpers compress; the jobs and the output are the same as when streamed. Levels 7-8: one thread. Levels 9-11: hash buckets are split between threads (each tree only links positions of its own bucket, so no locks), and the next block is gathered in the background while the current one is parsed. Output is byte-identical for any thread count. |
 | Tokens | Sequences of (literal run, match length, offset); offsets 0-2 are the repeat offsets. |
 | Entropy coding, levels -3..10 | Block type 5, `huf.c` + `fse.c` (zstd-like): literals as 4 canonical Huffman streams (codes <= 11 bits, table reused across blocks when cheaper); literal-length / match-length / offset codes by table-driven ANS (tANS, 512 states, tables new / repeated / single-symbol per block) sharing one backward bit stream with the raw extra bits. |
@@ -129,7 +131,7 @@ block*: type u8 | raw_len u32 | comp_len u32 | payload
 
 `flags`: bit 0 = encrypted (reserved), bit 1 = content size present
 (set by one-shot `compress`), bit 2 = x86 filter applied to the content,
-bits 3-7 = reserved for required features. Decoders reject unknown versions
+bit 3 = 16-bit delta filter (format 1.1), bits 4-7 = reserved for required features. Decoders reject unknown versions
 and flags.
 
 ## Encryption hook (not implemented yet)

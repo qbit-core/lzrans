@@ -71,6 +71,18 @@ def noise(n, seed):
     return random.Random(seed).randbytes(n)
 
 
+def samples16(n, seed=5):
+    """A smooth 16-bit little-endian signal with noise (like image rows or
+    audio): what the delta16 filter is for. n may be odd."""
+    rnd = random.Random(seed)
+    out, v, dv = bytearray(), 30000, 0
+    while len(out) < n:
+        dv = max(-40, min(40, dv + rnd.randint(-6, 6)))
+        v = (v + dv + rnd.randint(-3, 3)) & 0xFFFF
+        out += struct.pack("<H", v)
+    return bytes(out[:n])
+
+
 def x86_like(n, seed=3):
     rnd = random.Random(seed)
     out = bytearray()
@@ -162,6 +174,11 @@ def build():
     enc("enc-l3-zeros", bytes(300000), "level 3, matches of 2^18 - 2 bytes", level=3)
     enc("enc-x86-l6", x86_like(20000), "x86 filter flag, type 5", level=6, filter="x86")
     enc("enc-x86-l11", x86_like(20000, 4), "x86 filter flag, type 4", level=11, filter="x86")
+    enc("enc-delta16-l6", samples16(30001), "delta16 filter flag, type 5, odd content length", level=6,
+        filter="delta16")
+    enc("enc-delta16-l11", samples16(30000, 6), "delta16 filter flag, type 4", level=11, filter="delta16")
+    enc("seg-delta16-l3", (samples16(65536, 7) * 33)[:2 * (1 << 20) + 3], "delta16 filter flag in segment mode (three segments)",
+        level=3, filter="delta16", segment=1 << 20)
     enc("enc-wlog18", mutated(BS + BS // 3, 10), "window_log 18 (smallest window)", level=4, window_log=18)
     stream("enc-stream-l5", mutated(BS + 4321, 13), "streaming compressor: no content size in the header", 5)
     stream("enc-stream-l9", markov(30000, 14), "streaming compressor, level 9", 9)
@@ -295,7 +312,11 @@ def build():
     bad("bad-version4", patch(4, 4), "unsupported", "frame version 4")
     bad("bad-version8", patch(4, 8), "unsupported", "frame version 8 (newer than this spec)")
     bad("bad-flag-encrypted", patch(5, good[5] | 1), "unsupported", "flag bit 0 (encryption, reserved)")
-    bad("bad-flag-bit3", patch(5, good[5] | 8), "unsupported", "unknown flag bit 3")
+    bad("bad-flag-bit4", patch(5, good[5] | 0x10), "unsupported", "unknown flag bit 4")
+    bad("bad-flag-x86-delta16", patch(5, good[5] | 0x0C), "corrupt", "X86 and DELTA16 flags both set")
+    v6 = bytearray(open(os.path.join(OUT, "v6-enc-l1-text.lzr"), "rb").read())
+    v6[5] |= 8
+    bad("bad-delta16-version6", v6, "unsupported", "DELTA16 flag in a version 6 frame (defined for version 7 only)")
     bad("bad-wlog17", patch(6, 17), "corrupt", "window_log below 18")
     bad("bad-wlog32", patch(6, 32), "corrupt", "window_log above 31")
     bad("bad-reserved", patch(7, 1), "corrupt", "reserved header byte not zero")

@@ -7,7 +7,7 @@
 #include "core.h"
 #include "codes.h"
 #include "arc.h"
-#include "x86.h"
+#include "filter.h"
 #include "huf.h"
 #include "fse.h"
 #include "xxh64.h"
@@ -68,8 +68,9 @@ struct lzr_cctx {
      * for the stored-block rollback */
     huf_table *huf;        /* [0] live, [1] rollback                        */
     fse_table *fse;        /* [0..2] ll/ml/of live, [3..5] rollback         */
-    lzr_x86 x86;           /* x86 filter state (if x86tmp)                 */
-    uint8_t *x86tmp;       /* x86 filter work buffer, NULL = no filter     */
+    lzr_filt flt;          /* pre-filter state (if ftmp)                 */
+    uint8_t *ftmp;         /* pre-filter work buffer, NULL = no filter   */
+    int fauto;             /* LZR_FILTER_AUTO: pick at the first write   */
 
     /* levels 1-6 with threads > 1: input is cut into jobs of jsize bytes
      * (whole blocks), compressed independently by worker contexts that

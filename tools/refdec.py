@@ -612,14 +612,24 @@ def x86_unfilter(buf):
     return bytes(b)
 
 
+# ------------------------------------------------- 8.2 delta16 filter
+def delta16_unfilter(buf):
+    b, prev = bytearray(buf), 0
+    for i in range(0, len(b) - 1, 2):           # whole little-endian words from offset 0
+        prev = (prev + b[i] + (b[i + 1] << 8)) & 0xFFFF
+        b[i], b[i + 1] = prev & 0xFF, prev >> 8
+    return bytes(b)                             # an odd last byte is left as is
+
+
 # ------------------------------------------------- 3. frame
 def parse_header(data):
     _need(len(data) >= 8 and data[:4] == b"LZRN", "bad magic or truncated header")
     ver, flags, wlog, res = data[4], data[5], data[6], data[7]
     if ver < 5 or ver > 7:
         raise UnsupportedError("frame version %d" % ver)
-    if flags & ~0x06:
+    if flags & ~0x0E or (flags & 8 and ver < 7):     # DELTA16 (0x08) is a version 7 flag
         raise UnsupportedError("flags 0x%02x" % flags)
+    _need(flags & 0x0C != 0x0C, "X86 and DELTA16 both set")
     _need(18 <= wlog <= (31 if ver >= 7 else 26) and res == 0, "bad window_log or reserved byte")
     if flags & 2:
         _need(len(data) >= 16, "truncated header")
@@ -707,6 +717,8 @@ def decode(data, allow_trailing=False, features=None):
                 fr.feat.add("flag.size")
             if flags & 4:
                 fr.feat.add("flag.x86")
+            if flags & 8:
+                fr.feat.add("flag.delta16")
             continue
         if ev[0] == "skip":
             fr.feat.add("block.skippable")
@@ -724,7 +736,8 @@ def decode(data, allow_trailing=False, features=None):
         if t == 2:
             _need(allow_trailing or end == len(data), "trailing data after the frame")
             _need(fr.content_size is None or fr.content_size == len(fr.out), "content size mismatch")
-            content = x86_unfilter(fr.out) if fr.flags & 4 else bytes(fr.out)
+            content = (x86_unfilter(fr.out) if fr.flags & 4 else
+                       delta16_unfilter(fr.out) if fr.flags & 8 else bytes(fr.out))
             if struct.unpack("<I", p)[0] != xxh64(content) & 0xFFFFFFFF:
                 raise ChecksumError("checksum mismatch")
             # 12.3: a valid seek index lists exactly these segments; an

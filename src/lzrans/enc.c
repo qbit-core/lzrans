@@ -14,7 +14,7 @@
 #include "core.h"
 #include "codes.h"
 #include "xxh64.h"
-#include "x86.h"
+#include "filter.h"
 #include "arc.h"
 
 #include "enc_internal.h"
@@ -38,7 +38,7 @@
 static const level_params LEVELS[LZR_LEVEL_MAX - LZR_LEVEL_MIN + 1] = {
     /* levels -3 .. -1: single-hash fast finder (window, hash bits, accel) */
     {19, 13, 0, 0, 0, 0, 0, 4, 0}, {20, 14, 0, 0, 0, 0, 0, 2, 0}, {20, 14, 0, 0, 0, 0, 0, 1, 0},
-    {22, 16, 0, 0, 0, 0, 0, 0, 0},
+    {22, 17, 0, 0, 0, 0, 0, 0, 0},   /* level 0: 2 x 2^17 entries (2^16: -1.6% ratio on Silesia, ~6% faster) */
     {20, 20, 0, 4, 16, 0, 4, 0, 0}, {21, 21, 1, 8, 24, 0, 4, 0, 0}, {22, 21, 1, 16, 32, 0, 4, 0, 0},
     {22, 22, 1, 32, 48, 0, 5, 0, 0}, {23, 23, 2, 48, 64, 0, 6, 0, 0}, {24, 23, 2, 64, 96, 0, 6, 0, 0},
     /* levels 7-8: row finder + light optimal parsing (lazy = inside-match
@@ -183,7 +183,7 @@ void lzr_cctx_free(lzr_cctx *c)
     free(c->buf); free(c->head); free(c->rtag); free(c->rhead);
     free(c->seq_ll); free(c->seq_ml); free(c->seq_dist);
     free(c->lits); free(c->llc); free(c->mlc); free(c->ofc); free(c->xlm); free(c->xof); free(c->nlm); free(c->nof);
-    free(c->blk); free(c->tm); free(c->huf); free(c->fse); free(c->x86tmp);
+    free(c->blk); free(c->tm); free(c->huf); free(c->fse); free(c->ftmp);
     if (c->hufc) hufc_free(&c->hufc[0]);
     free(c->hufc); free(c->lctx); free(c->ctmp);
     free(c);
@@ -734,7 +734,7 @@ static int write_header(lzr_cctx *c, lzr_buf *out)
     uint8_t h[16];
     memcpy(h, LZR_MAGIC, 4);
     h[4] = LZR_VERSION;
-    h[5] = (uint8_t)((c->content_size >= 0 ? LZR_FLAG_SIZE : 0) | (c->x86tmp ? LZR_FLAG_X86 : 0));
+    h[5] = (uint8_t)((c->content_size >= 0 ? LZR_FLAG_SIZE : 0) | (!c->ftmp ? 0 : c->flt.kind == FLT_X86 ? LZR_FLAG_X86 : LZR_FLAG_DELTA16));
     h[6] = c->lp.wlog;
     h[7] = 0;
     size_t n = 8;
@@ -1442,15 +1442,70 @@ static int write_raw(void *ctx, const uint8_t *src, size_t n)
 
 int lzr_cctx_set_filter(lzr_cctx *c, int filter)
 {
-    if (c->header_done || (filter != LZR_FILTER_NONE && filter != LZR_FILTER_X86)) return LZR_ERR_PARAM;
-    free(c->x86tmp);
-    c->x86tmp = NULL;
-    if (filter == LZR_FILTER_X86) {
-        c->x86tmp = (uint8_t *)malloc(X86_CHUNK + 4);
-        if (!c->x86tmp) return LZR_ERR_NOMEM;
-        memset(&c->x86, 0, sizeof(c->x86));
+    if (c->header_done || filter < LZR_FILTER_NONE || filter > LZR_FILTER_AUTO) return LZR_ERR_PARAM;
+    free(c->ftmp);
+    c->ftmp = NULL;
+    c->fauto = filter == LZR_FILTER_AUTO;
+    memset(&c->flt, 0, sizeof(c->flt));
+    if (filter == LZR_FILTER_X86 || filter == LZR_FILTER_DELTA16) {
+        c->ftmp = (uint8_t *)malloc(X86_CHUNK + 4);
+        if (!c->ftmp) return LZR_ERR_NOMEM;
+        c->flt.kind = filter == LZR_FILTER_X86 ? FLT_X86 : FLT_DELTA16;
     }
     return LZR_OK;
+}
+
+/* ---- LZR_FILTER_AUTO ----
+ * Delta16 helps sampled 16-bit data a lot and hurts nearly everything
+ * else, so it is chosen by trial: up to DET_SAMPLES pieces spread over the
+ * input are compressed at level 0 as they are and delta-filtered, and the
+ * filter is used if the filtered pieces are DET_GAIN_PCT% smaller in total.
+ * Level 0 exaggerates the gain at higher levels (Silesia x-ray: +27% at
+ * level 0, +9% at level 11) and a sample can mislead, hence the margin. */
+#define DET_MIN      ((size_t)64 << 10)    /* smaller inputs: no filter */
+#define DET_PIECE    ((size_t)64 << 10)
+#define DET_SAMPLES  4
+#define DET_GAIN_PCT 4
+
+static size_t det_size(const uint8_t *p, size_t n)
+{
+    lzr_cctx *c = lzr_cctx_new(0, 0, (int64_t)n);
+    lzr_buf b = {0};
+    size_t r = (size_t)-1;
+    if (c && !lzr_cctx_write(c, p, n, &b) && !lzr_cctx_end(c, &b)) r = b.len;
+    lzr_cctx_free(c);
+    free(b.p);
+    return r;
+}
+
+int lzr_detect_delta16(const uint8_t *src, size_t n)
+{
+    if (n < DET_MIN) return 0;
+    uint8_t *tmp = (uint8_t *)malloc(DET_PIECE);
+    if (!tmp) return 0;
+    size_t plain = 0, filt = 0;
+    const size_t piece = n / DET_SAMPLES < DET_PIECE ? (n / DET_SAMPLES) & ~(size_t)1 : DET_PIECE;
+    for (int i = 0; i < DET_SAMPLES; i++) {
+        /* evenly spread, word aligned (the filter's words start at offset 0) */
+        size_t off = ((n - piece) / (DET_SAMPLES - 1) * (size_t)i) & ~(size_t)1;
+        uint16_t prev = 0;
+        memcpy(tmp, src + off, piece);
+        delta16_words(tmp, piece / 2, &prev, 0);
+        size_t a = det_size(src + off, piece), b = det_size(tmp, piece);
+        if (a == (size_t)-1 || b == (size_t)-1) { free(tmp); return 0; }
+        plain += a;
+        filt += b;
+    }
+    free(tmp);
+    return filt * 100 < plain * (100 - DET_GAIN_PCT);
+}
+
+/* Resolve LZR_FILTER_AUTO from the first write (before the header). */
+static int resolve_auto(lzr_cctx *c, const uint8_t *src, size_t n)
+{
+    if (!c->fauto) return LZR_OK;
+    c->fauto = 0;
+    return src && lzr_detect_delta16(src, n) ? lzr_cctx_set_filter(c, LZR_FILTER_DELTA16) : LZR_OK;
 }
 
 /* One-shot input (the whole content in the first write, size known) in
@@ -1500,21 +1555,25 @@ static int jobs_borrow(lzr_cctx *c, const uint8_t *src, size_t n, lzr_buf *out, 
 int lzr_cctx_write(lzr_cctx *c, const uint8_t *src, size_t n, lzr_buf *out)
 {
     if (c->finished) return LZR_ERR_PARAM;
+    if (!c->header_done && c->fauto) {
+        int r = resolve_auto(c, src, n);
+        if (r) return r;
+    }
     if (c->sg) return seg_write(c, src, n, out);
     if (!c->header_done && jobs_setup(c)) return LZR_ERR_NOMEM;
     if (!c->header_done && write_header(c, out)) return LZR_ERR_NOMEM;
     c->total_in += n;
     /* the checksum is of the original content: hashed here before the
      * filter, else by write_raw piece by piece as it is copied */
-    sink_ctx s = {c, out, !c->x86tmp};
-    if (c->jobs && !c->x86tmp && c->end == 0 && c->total_in == n && c->content_size == (int64_t)n &&
+    sink_ctx s = {c, out, !c->ftmp};
+    if (c->jobs && !c->ftmp && c->end == 0 && c->total_in == n && c->content_size == (int64_t)n &&
         n < ((size_t)1 << 30)) {
         int err = 0;
         if (jobs_borrow(c, src, n, out, &err) || err) return err;
     }
-    if (c->x86tmp) {
+    if (c->ftmp) {
         xxh64_update(&c->xs, src, n);
-        return x86_run(&c->x86, src, n, 0, c->x86tmp, write_raw, &s);
+        return flt_run(&c->flt, src, n, 0, c->ftmp, write_raw, &s);
     }
     return write_raw(&s, src, n);
 }
@@ -1522,13 +1581,14 @@ int lzr_cctx_write(lzr_cctx *c, const uint8_t *src, size_t n, lzr_buf *out)
 int lzr_cctx_end(lzr_cctx *c, lzr_buf *out)
 {
     if (c->finished) return LZR_ERR_PARAM;
+    c->fauto = 0;   /* no input: no filter */
     if (c->sg) return seg_end(c, out);
     if (!c->header_done && jobs_setup(c)) return LZR_ERR_NOMEM;
     if (!c->header_done && write_header(c, out)) return LZR_ERR_NOMEM;
     if (c->content_size >= 0 && (uint64_t)c->content_size != c->total_in) return LZR_ERR_PARAM;
-    if (c->x86tmp) {
+    if (c->ftmp) {
         sink_ctx s = {c, out, 0};
-        int r = x86_finish(&c->x86, write_raw, &s);
+        int r = flt_finish(&c->flt, write_raw, &s);
         if (r) return r;
     }
     while (c->jobs && c->pos < c->end) {
@@ -1725,7 +1785,7 @@ static void seg_free(lzr_cctx *c)
     free(c->sg->in.p);
     free(c->sg->ent);
     free(c->sg);
-    free(c->x86tmp);
+    free(c->ftmp);
     free(c);
 }
 
@@ -1773,7 +1833,7 @@ static int seg_write(lzr_cctx *c, const uint8_t *src, size_t n, lzr_buf *out)
     c->total_in += n;
     xxh64_update(&c->xs, src, n);
     sink_ctx s = {c, out, 0};
-    return c->x86tmp ? x86_run(&c->x86, src, n, 0, c->x86tmp, seg_raw, &s) : seg_raw(&s, src, n);
+    return c->ftmp ? flt_run(&c->flt, src, n, 0, c->ftmp, seg_raw, &s) : seg_raw(&s, src, n);
 }
 
 /* Seek index payload (FORMAT.md 12.3): per segment u64 frame offset of its
@@ -1784,9 +1844,9 @@ static int seg_end(lzr_cctx *c, lzr_buf *out)
     int r = seg_write(c, NULL, 0, out);
     if (r) return r;
     if (c->content_size >= 0 && (uint64_t)c->content_size != c->total_in) return LZR_ERR_PARAM;
-    if (c->x86tmp) {
+    if (c->ftmp) {
         sink_ctx s = {c, out, 0};
-        if ((r = x86_finish(&c->x86, seg_raw, &s))) return r;
+        if ((r = flt_finish(&c->flt, seg_raw, &s))) return r;
     }
     if ((r = seg_batch(c, sg->in.p, sg->in.len, out))) return r;
     sg->in.len = 0;

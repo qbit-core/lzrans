@@ -106,7 +106,7 @@ def test_vectors_cover_the_format():
     for e in MANIFEST:
         (legacy if e["file"].startswith(("v5-", "v6-")) else feats).update(e.get("features", ()))
     assert {"version5", "version6", "block6", "t5.lit.mode2"} <= legacy
-    need = {"version7", "reset", "block.skippable", "seek_index", "flag.size", "flag.x86", "wlog18", "wlog26",
+    need = {"version7", "reset", "block.skippable", "seek_index", "flag.size", "flag.x86", "flag.delta16", "wlog18", "wlog26",
             "block0", "block4", "block5", "block6", "seq.none",
             "t5.lit.mode0", "t5.lit.mode1", "t5.lit.mode2", "t5.lit.mode3", "t6.ctx.mode0", "t6.ctx.mode1",
             "seq.of.new", "seq.of.rep0", "seq.of.rep1", "seq.of.rep2",

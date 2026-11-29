@@ -7,6 +7,7 @@
  * segments, multi-block jobs and long matches are reached.
  *   byte 0: level LZR_LEVEL_MIN..LZR_LEVEL_MAX
  *   byte 1: window log (0 = level default, capped to 22 for speed), filter
+ *           (bit 7: on; bit 6: delta16, else x86)
  *   byte 2: threads 1..4, segment mode (default / off / 1 MiB), pledged size
  *   byte 3: content expansion
  * Checks: streaming compression with random buffer sizes produces exactly
@@ -76,7 +77,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     int wlog = (data[1] & 7) < 4 ? 0 : 17 + (data[1] & 7);   /* 0, 21, 22, 23, 24 */
     if (wlog > 22) wlog = 22;
     if (wlog == 0 && level >= 7) wlog = 22;   /* level defaults (32-64 MiB windows) are too slow here */
-    int filter = (data[1] & 0x80) ? LZR_FILTER_X86 : LZR_FILTER_NONE;
+    int filter = (data[1] & 0x80) ? ((data[1] & 0x40) ? LZR_FILTER_DELTA16 : LZR_FILTER_X86) : LZR_FILTER_NONE;
     int threads = 1 + (data[2] & 3);
     int64_t segment = ((data[2] >> 2) & 3) == 0 ? 0 : ((data[2] >> 2) & 3) == 1 ? (int64_t)LZR_SEGMENT_MIN : -1;
     int pledge = (data[2] >> 4) & 1;

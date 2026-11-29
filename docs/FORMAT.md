@@ -1,6 +1,8 @@
 # The LZR compressed data format
 
-**Version 1.0** (frame version 7). Also defines how to read legacy frame versions 5 and 6 (Appendix C).
+**Version 1.1** (frame version 7). Also defines how to read legacy frame versions 5 and 6 (Appendix C).
+
+**1.1 (additive):** the DELTA16 flag (bit 3) and the 16-bit delta filter (section 8.2). A 1.0 decoder rejects frames with this flag as *unsupported*, as section 12 requires; every frame a 1.0 decoder accepts means the same in 1.1.
 
 **Status:** frozen once this document is merged. From then on, the format changes only as section 12 allows: new block types and features are added behind a feature flag or a new version number, and nothing a 1.0 decoder accepts changes meaning. Appendix A records the decisions taken for the freeze.
 
@@ -29,7 +31,7 @@ Most of the format is LZ77: sequences of *literal bytes* and *matches* that copy
 | 5 | sequences | canonical Huffman literals + tANS-coded (literal length, match length, offset) sequences | levels -3 to 10 |
 | 6 | context sequences | as type 5, but each literal uses one of up to 8 Huffman tables, picked by the byte before it | levels 9 and 10 |
 
-An optional x86 filter (section 8) can be applied to the content before compression. The decoder then undoes it after decompression.
+An optional filter (section 8: x86 machine code, or 16-bit delta for sampled data) can be applied to the content before compression. The decoder then undoes it after decompression.
 
 ## 2. Conventions
 
@@ -74,10 +76,11 @@ The header is 8 bytes long, or 16 if it carries `content_size`.
 |---|---|---|---|
 | 0 | 0x01 | ENCRYPTED | reserved for a future encryption envelope; never set in valid frames |
 | 1 | 0x02 | SIZE | the header carries `content_size` |
-| 2 | 0x04 | X86 | the content went through the x86 filter (section 8) |
-| 3-7 | 0xF8 | | reserved for required features (section 12) |
+| 2 | 0x04 | X86 | the content went through the x86 filter (section 8.1) |
+| 3 | 0x08 | DELTA16 | the content went through the 16-bit delta filter (section 8.2). Since 1.1; version 7 only |
+| 4-7 | 0xF0 | | reserved for required features (section 12) |
 
-A decoder MUST reject a frame as *unsupported* if any flag other than SIZE or X86 is set. That includes ENCRYPTED.
+A decoder MUST reject a frame as *unsupported* if any flag other than SIZE, X86 or DELTA16 is set (that includes ENCRYPTED), or if DELTA16 is set in a frame of version 5 or 6. A frame with both X86 and DELTA16 set is corrupt. (A 1.0 decoder rejects DELTA16 frames as *unsupported*.)
 
 **window_log.** The window size is `W = 2^window_log`, from 256 KiB to 2 GiB. A match MUST NOT reach more than `W` bytes back (section 5.4). A decoder MUST reject `window_log` outside 18..31 as corrupt. Decoders need about `W + BLOCK_MAX` bytes of history (section 11). An encoder SHOULD use the smallest `window_log` that covers the content when the size is known.
 
@@ -131,7 +134,7 @@ A data block's payload MUST decode to exactly `raw_len` bytes. Sections 6, 7 and
 
 ### 3.3 Content and history
 
-The blocks decode to the **decoded stream**. If the X86 flag is clear, the decoded stream is the content. If the X86 flag is set, the decoded stream is the *filtered* content, and the content is found by running the inverse filter (section 8) over the whole decoded stream.
+The blocks decode to the **decoded stream**. If neither filter flag (X86, DELTA16) is set, the decoded stream is the content. If one is set, the decoded stream is the *filtered* content, and the content is found by running that filter's inverse (section 8) over the whole decoded stream.
 
 Everything that refers to earlier output works on the decoded stream: match copies, the "previous byte" contexts of types 4 and 6, and the "match byte" of type 4. The content size and the checksum are about the content.
 
@@ -521,7 +524,11 @@ distance(len):
 
 The result `d0` is the distance minus 1. The block is corrupt if `d0 >= W`.
 
-## 8. x86 filter
+## 8. Filters
+
+At most one filter flag is set. Each filter maps any byte string to one of the same length, and its inverse is exact.
+
+### 8.1 x86 filter
 
 When the X86 flag is set, the content was transformed before compression. The decoder applies the inverse to the whole decoded stream. Only the rel32 operand of x86 `CALL` (opcode E8) is changed, and only when it is small.
 
@@ -541,9 +548,24 @@ unfilter(b):                       # b: decoded stream, positions mod 2^32
 
 The forward filter is the same, with `v + (i + 5)`. Both directions test the bytes they read, and the conversion maps small values to small values one-to-one. So the inverse is exact for any input. A streaming decoder may hold back up to 4 bytes after an E8 until it sees more data or the end of the frame.
 
+### 8.2 Delta16 filter
+
+When the DELTA16 flag is set, the content was read as little-endian 16-bit words starting at content offset 0, and each word was replaced by its difference from the previous word. It suits sampled 16-bit data (medical images, audio, sensor logs), and encoders should only use it when it helps.
+
+```
+unfilter(b):                       # b: decoded stream
+  prev = 0
+  for i in 0, 2, 4, ... while i + 1 < len(b):
+    prev = (prev + (b[i] | b[i+1] << 8)) mod 2^16
+    b[i] = prev & 0xFF; b[i+1] = prev >> 8
+  # an odd last byte is left as is
+```
+
+The forward filter writes `(w[k] - w[k-1]) mod 2^16` with `w[-1] = 0`. The words start at content offset 0 in every segment, and the running value `prev` carries over segment boundaries: the filter works on the whole content, not on segments. A decoder that decodes segments in parallel undoes the filter afterwards, in content order, or segment by segment in order. A streaming decoder holds back at most the one byte of an incomplete word.
+
 ## 9. Checksum
 
-The end block holds `XXH64(content, seed 0) & 0xFFFFFFFF` as a `u32`. XXH64 is the 64-bit xxHash algorithm (https://github.com/Cyan4973/xxHash, `doc/xxhash_spec.md`), the same function zstd uses for its frame checksum. It is computed over the content, which means after the inverse x86 filter. A mismatch is a *checksum* error.
+The end block holds `XXH64(content, seed 0) & 0xFFFFFFFF` as a `u32`. XXH64 is the 64-bit xxHash algorithm (https://github.com/Cyan4973/xxHash, `doc/xxhash_spec.md`), the same function zstd uses for its frame checksum. It is computed over the content, which means after the inverse filter (section 8), if any. A mismatch is a *checksum* error.
 
 A frame has no other checksum: not for the header, not per block. Streaming decoders deliver content before they can verify it (section 10.2).
 
@@ -585,7 +607,7 @@ A frame ends after its end block. What follows is outside the frame. The lzrans 
 | sequences per block | ≤ 131073 |
 | match length | type 5/6: ≤ 2^18; type 4 token: ≤ 273 |
 
-A decoder needs about `2^window_log + 2^18` bytes of history (the lzrans decoder allocates `2 * 2^window_log + 2^18` when it streams), plus one block of input. It can decode straight into the output buffer when the whole output is in memory, unless the X86 flag is set. Tables take under 64 KiB, and the type 4 model about 15 KiB.
+A decoder needs about `2^window_log + 2^18` bytes of history (the lzrans decoder allocates `2 * 2^window_log + 2^18` when it streams), plus one block of input. It can decode straight into the output buffer when the whole output is in memory, unless a filter flag is set. Tables take under 64 KiB, and the type 4 model about 15 KiB.
 
 ## 12. Versioning and extension
 
@@ -626,12 +648,14 @@ so `comp_len = 16*n + 16`. Entry `i` describes segment `i`: `frame_offset` is th
 
 `tests/vectors/` holds frozen vectors, listed in `tests/vectors/manifest.json` with the expected outcome. For each valid frame it gives the size and SHA-256 of the content and the format features it uses. For each invalid frame it gives the error kind.
 
-* `enc-*`: written by the C encoder (all block types, every table mode, x86, window logs 18-26, streaming and one-shot headers).
+* `enc-*`: written by the C encoder (all block types, every table mode, x86, delta16 (also in segment mode), window logs 18-26, streaming and one-shot headers).
 * `reset-splice-*`, `skippable-blocks`: two independent encoder frames joined at a reset point (types 4, 5 and 6), and skippable blocks between data blocks.
 * `seg-*`: segment-mode encoder output with reset points and a seek index (12.3); `seg-index-bad-*`: frames whose 0x80 block is not a valid index, which decoders must ignore.
 * `hand-*`: built byte by byte by `tools/make_vectors.py`, for cases the encoder never writes. These are the initial repeat offsets and their reset, single-symbol tables with an empty bit stream, literal-only blocks, an empty stored block, a hand-coded Huffman section, a stored block between type 5 blocks that share tables, and a type 5 block that uses repeat offsets left by a type 4 block.
 * `bad-*`: invalid frames, one fault each, with the error kind: header fields, type bytes (unknown types are *unsupported*), reset and skippable misuse, block limits, a wrong checksum or content size, truncation, trailing data, bit streams not consumed exactly, malformed tANS or Huffman tables (including incomplete codes and a wrong stream 3 size), oversized extra-bit reads, and malformed type 4 payloads.
 * `v5-*`, `v6-*`: frames of the legacy versions, frozen when the format was version 6.
+
+1.1 replaced the vector `bad-flag-bit3` (bit 3 is now DELTA16) with `bad-flag-bit4`, and added `bad-flag-x86-delta16` (corrupt) and `bad-delta16-version6` (unsupported).
 
 `tests/test_vectors.py` checks every vector with the C decoder (one-shot and streaming, including the error kind) and with `tools/refdec.py`. It also checks that the version 7 vectors cover every feature in this document. The vectors are frozen: `tools/make_vectors.py` adds new ones but keeps the committed bytes of existing ones.
 
@@ -643,6 +667,7 @@ so `comp_len = 16*n + 16`. Entry `i` describes segment `i`: `frame_offset` is th
 * Blocks hold 256 KiB of input. The last block, and the halves made by cost-based block splitting (levels 7-10), are shorter.
 * Level 11 uses only types 4 and 0. Levels -3 to 8 use types 5 and 0. Levels 9 and 10 use types 5, 6 and 0, choosing type 6 for a block only when its literal section is at least 2% smaller.
 * With threads at levels -3 to 6, each 4 MiB job starts with fresh tables (mode 0) and does not count on the repeat offsets. The format is the same either way.
+* **Choosing delta16** (`filter="auto"`, `lzr --auto-filter`): the encoder compresses up to four 64 KiB pieces spread over the first write at level 0, as they are and delta-filtered, and sets DELTA16 if the filtered pieces are at least 4% smaller. On Silesia this picks x-ray and mr (level 11: +9.5% and +7.2%) and nothing else; on other data the filter costs 9-40%.
 
 ---
 

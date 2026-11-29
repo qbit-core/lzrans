@@ -1,8 +1,8 @@
 /*
  * fuzz_roundtrip.c - standalone ASan/UBSan stress test for the C core.
  * Build and run:  make -C tests/c run
- *   1. round-trips generated inputs at every level (with and without the x86
- *      filter), feeding the encoder and
+ *   1. round-trips generated inputs at every level (filters: none, x86,
+ *      delta16, auto), feeding the encoder and
  *      decoder in random chunk sizes (streaming path);
  *   2. flips / truncates bytes of valid frames; the decoder must return an
  *      error (or the exact original) and never touch memory out of bounds.
@@ -35,7 +35,7 @@ static int compress_chunked(const uint8_t *src, size_t n, int level, lzr_buf *ou
     lzr_cctx *c = lzr_cctx_new(level, 0, (rnd() & 1) ? (int64_t)n : -1);
     if (!c) return -1;
     lzr_cctx_set_threads(c, 1 + (int)(rnd() % 4));
-    if (rnd() & 1) lzr_cctx_set_filter(c, LZR_FILTER_X86);
+    lzr_cctx_set_filter(c, (int)(rnd() % 4));   /* none, x86, delta16, auto */
     size_t i = 0;
     int r = 0;
     while (!r && i < n) {
@@ -111,7 +111,7 @@ int main(int argc, char **argv)
         lzr_cctx *c = lzr_cctx_new_seg(level, 0, (rnd() & 1) ? (int64_t)n : -1, (1u << 20) + rnd() % 300000);
         lzr_buf comp = {0};
         lzr_cctx_set_threads(c, 1 + (int)(rnd() % 4));
-        if (rnd() & 1) lzr_cctx_set_filter(c, LZR_FILTER_X86);
+        lzr_cctx_set_filter(c, (int)(rnd() % 4));   /* none, x86, delta16, auto */
         int r = lzr_cctx_write(c, big, n, &comp);
         if (!r) r = lzr_cctx_end(c, &comp);
         lzr_cctx_free(c);
