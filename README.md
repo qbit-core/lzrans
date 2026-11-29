@@ -34,7 +34,7 @@ assert d.eof
 ## Install
 
 ```sh
-pip install lzrans          # binary wheels: Linux and macOS, x86-64 and arm64, Python 3.10-3.14
+pip install lzrans          # binary wheels: Linux, macOS, Windows; Python 3.10-3.14
 ```
 
 Source builds, liblzr and the CLI: [docs/INSTALL.md](docs/INSTALL.md). Releases:
@@ -57,6 +57,7 @@ make                     # build/c/liblzr.a, build/c/liblzr.so, build/c/lzr (+ u
 make check               # C API tests + CLI / tar round trips
 sudo make install        # PREFIX=/usr/local; lzr.h, liblzr, lzr.pc, man page
 # or: cmake -B build/cmake && cmake --build build/cmake && ctest --test-dir build/cmake
+# Windows (MSVC or MinGW): CMake as above, see docs/INSTALL.md
 ```
 
 `lzr` is used like `xz`: `lzr -9 -T4 file` writes `file.lzr` (input removed unless
@@ -178,4 +179,5 @@ are rejected for now.
 | P20 | Parallel decompression: segment mode (reset points every 48 MiB by default at levels 9-11, `segment=` for any level) + seek index (skippable block 0x80, FORMAT.md 12.3) + `decompress(threads=N)`. Silesia L11: ratio -0.38% (still +0.6% vs xz -9), 4-thread decode 3.4x xz -9; L10 at zstd -19 ratio decodes 1.9x faster with 4 threads. enwik8 loses 1-2.6% (long-range repeats). Unsegmented output and 1-thread decode unchanged | done |
 | P21 | Pipelined parallel decoding of one segment (format and output unchanged): `decompress(threads=N)` runs the type 5/6 entropy stage on worker threads ahead of the in-order block execution, and segments fewer than threads each get a pipeline. 4 threads vs 1 (v0.13): Silesia L8 2.5x, L10 2.3x (1325 MB/s, 1.6x zstd -19 at +0.4% ratio); enwik8 L10 unsegmented 2.8x (1140 MB/s, 1.8x zstd -19 at +5.1%), L10 default segments 2.1x. Single thread: sequences decoded 256 at a time before execution at windows >= 8 MB and for type 6 (enwik8 L10 1.37x, L6 1.16x, Silesia 1.03-1.05x). Level 11 (type 4) unchanged | done |
 | P25 | Parallel decoding of level 11 without segment resets: block type 7 (format 1.2, frame flag CHUNKED), 16 MiB chunks by default (`chunk=`), level 11 no longer segmented by default. Silesia L11 4.388 (-0.08% vs type 4, +0.9% vs xz -9; 48 MiB segments were -0.38%), 4-thread decode 2.9x xz -9; enwik8 -0.57% vs type 4 (segments -2.5%), 4-thread decode 1.95x xz -9. 1-thread compress and decode about 5-7% slower | done |
-| 1.0 | Release: one version (1.0.0) for package, liblzr and CLI; wheels for Linux and macOS (cibuildwheel), CI, LICENSE, CHANGELOG, docs/INSTALL.md and docs/RELEASE.md; Windows support next | in progress |
+| 1.0 | Release: one version (1.0.0) for package, liblzr and CLI; wheels for Linux, macOS and Windows (cibuildwheel), CI, LICENSE, CHANGELOG, docs/INSTALL.md and docs/RELEASE.md | in progress |
+| 1.0 | Windows: Win32 threads behind a small thread layer (src/lzrans/thread.h), MSVC intrinsics for the GCC builtins, MSVC + MinGW builds (CMake, setup.py), `lzr.exe` file handling (UTF-8 names, binary stdio, mapped input, timestamps), Windows CI; compressed output unchanged | done |

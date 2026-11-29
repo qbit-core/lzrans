@@ -86,7 +86,7 @@ static inline uint8_t *fbw_close(fbw *w)
 static inline void fse_put(fbw *w, const fse_table *t, uint32_t *x, unsigned s)
 {
     uint32_t X = *x, f = t->norm[s];
-    unsigned nb = (unsigned)(31 - __builtin_clz(X)) - t->hbf[s];
+    unsigned nb = (unsigned)(31 - lzr_clz32(X)) - t->hbf[s];
     if ((X >> nb) < f) nb--;   /* X >> nb is in [2^hbf, 2^(hbf+1)): fix to [f, 2f) */
     fbw_put(w, X & ((1u << nb) - 1), nb);
     *x = t->st[t->first[s] + (X >> nb) - f];
@@ -116,7 +116,7 @@ static inline uint64_t fse_ld64(const uint8_t *p)
     uint64_t v;
     memcpy(&v, p, 8);
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    v = __builtin_bswap64(v);
+    v = lzr_bswap64(v);
 #endif
     return v;
 }
@@ -129,7 +129,7 @@ static inline int bbr_init(bbr *r, const uint8_t *start, size_t size)
     if (!size || !start[size - 1]) return -1;
     r->p = start + size - 8;
     r->c = fse_ld64(r->p);
-    r->used = (unsigned)__builtin_clzll(r->c) + 1;
+    r->used = (unsigned)lzr_clz64(r->c) + 1;
     return 0;
 }
 

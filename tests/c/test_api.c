@@ -343,14 +343,30 @@ static void test_errors_and_frames(void)
     free(dec);
 }
 
-/* Peak resident memory in MiB (Linux: KiB units). */
+/* Peak resident memory in MiB. */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+static long maxrss_mib(void)
+{
+    PROCESS_MEMORY_COUNTERS c;
+    if (!K32GetProcessMemoryInfo(GetCurrentProcess(), &c, sizeof c)) return 0;
+    return (long)(c.PeakWorkingSetSize >> 20);
+}
+#else
 #include <sys/resource.h>
 static long maxrss_mib(void)
 {
     struct rusage u;
     getrusage(RUSAGE_SELF, &u);
-    return u.ru_maxrss / 1024;
+#ifdef __APPLE__
+    return (long)(u.ru_maxrss >> 20);   /* bytes */
+#else
+    return u.ru_maxrss / 1024;          /* KiB */
+#endif
 }
+#endif
 
 /* Decompression bombs: a frame without a content size where ~26 bytes
  * expand to a 256 KiB block. The streaming decoder must keep its buffered

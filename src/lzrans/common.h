@@ -10,13 +10,36 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _MSC_VER
+/* ---- compiler portability: GCC/Clang builtins, MSVC intrinsics ---- */
+#if defined(_MSC_VER) && !defined(__clang__)
 #include <intrin.h>
-static inline unsigned highbit32(uint32_t v) { unsigned long r; _BitScanReverse(&r, v); return (unsigned)r; }
+#define LZR_NOINLINE __declspec(noinline)
+#define LZR_FORCEINLINE __forceinline
+#define LZR_EXPECT(x, v) (x)
+#if defined(_M_X64) || defined(_M_IX86)
+#define lzr_prefetch(p) _mm_prefetch((const char *)(p), _MM_HINT_T0)
 #else
-/* Index of the highest set bit; v must be non-zero. */
-static inline unsigned highbit32(uint32_t v) { return 31u - (unsigned)__builtin_clz(v); }
+#define lzr_prefetch(p) ((void)(p))
 #endif
+/* v must be non-zero for the clz/ctz helpers, as for the GCC builtins */
+static __forceinline unsigned lzr_clz32(uint32_t v) { unsigned long r; _BitScanReverse(&r, v); return 31u - (unsigned)r; }
+static __forceinline unsigned lzr_ctz32(uint32_t v) { unsigned long r; _BitScanForward(&r, v); return (unsigned)r; }
+static __forceinline unsigned lzr_clz64(uint64_t v) { unsigned long r; _BitScanReverse64(&r, v); return 63u - (unsigned)r; }
+static __forceinline unsigned lzr_ctz64(uint64_t v) { unsigned long r; _BitScanForward64(&r, v); return (unsigned)r; }
+static __forceinline uint64_t lzr_bswap64(uint64_t v) { return _byteswap_uint64(v); }
+#else
+#define LZR_NOINLINE __attribute__((noinline))
+#define LZR_FORCEINLINE inline __attribute__((always_inline))
+#define LZR_EXPECT(x, v) __builtin_expect((x), (v))
+#define lzr_prefetch(p) __builtin_prefetch(p)
+#define lzr_clz32(v) ((unsigned)__builtin_clz(v))
+#define lzr_ctz32(v) ((unsigned)__builtin_ctz(v))
+#define lzr_clz64(v) ((unsigned)__builtin_clzll(v))
+#define lzr_ctz64(v) ((unsigned)__builtin_ctzll(v))
+#define lzr_bswap64(v) __builtin_bswap64(v)
+#endif
+/* Index of the highest set bit; v must be non-zero. */
+static inline unsigned highbit32(uint32_t v) { return 31u - lzr_clz32(v); }
 
 /* ---- frame / block parameters ---- */
 #define LZR_BLOCK_LOG   18
@@ -28,7 +51,7 @@ static inline unsigned highbit32(uint32_t v) { return 31u - (unsigned)__builtin_
 #define LZR_MIN_MATCH   4                      /* new-offset matches */
 #define LZR_ML_BASE     2                      /* smallest codable match (repeat offsets) */
 #define LZR_NUM_REPS    3
-#define LZR_LIKELY(x) __builtin_expect(!!(x), 1)
+#define LZR_LIKELY(x) LZR_EXPECT(!!(x), 1)
 
 /* Hot decode loops are compiled twice on x86-64, the second time with BMI2
  * (shlx/shrx/bzhi: variable shifts and bit-field masks in one instruction),
@@ -52,21 +75,6 @@ static inline uint32_t rd32le(const uint8_t *p) {
 }
 static inline void wr64le(uint8_t *p, uint64_t v) { wr32le(p, (uint32_t)v); wr32le(p + 4, (uint32_t)(v >> 32)); }
 static inline uint64_t rd64le(const uint8_t *p) { return (uint64_t)rd32le(p) | ((uint64_t)rd32le(p + 4) << 32); }
-
-/* Worker threads get explicit 8 MiB stacks: musl's default (128 KiB) is too
- * small for the encoder's stack frames, and glibc's follows ulimit -s. */
-#if !defined(_WIN32)
-#include <pthread.h>
-static inline int lzr_pthread_create(pthread_t *t, void *(*fn)(void *), void *arg)
-{
-    pthread_attr_t a;
-    if (pthread_attr_init(&a)) return -1;
-    pthread_attr_setstacksize(&a, (size_t)8 << 20);
-    int r = pthread_create(t, &a, fn, arg);
-    pthread_attr_destroy(&a);
-    return r;
-}
-#endif
 
 /* Large tables (match-finder trees, windows) are accessed randomly; on
  * Linux, back them with transparent huge pages to cut TLB misses. */

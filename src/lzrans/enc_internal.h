@@ -113,12 +113,8 @@ struct lzr_cctx {
 #ifndef LZR_ADAPTIVE_LEVEL
 #define LZR_ADAPTIVE_LEVEL 11  /* levels >= this use block type 4 */
 #endif
-#ifndef LZR_HAVE_THREADS
-#if defined(_WIN32)
-#define LZR_HAVE_THREADS 0
-#else
-#define LZR_HAVE_THREADS 1
-#endif
+#ifndef LZR_HAVE_THREADS          /* -DLZR_HAVE_THREADS=0: single-threaded build */
+#define LZR_HAVE_THREADS 1        /* pthreads, or Win32 threads on Windows (thread.h) */
 #endif
 #define LZR_LOOKAHEAD 512   /* > max nice length; see opt.c gather() */
 
@@ -137,7 +133,7 @@ static inline size_t match_len(const uint8_t *a, const uint8_t *b, size_t maxlen
         uint64_t x, y;
         memcpy(&x, a + len, 8);
         memcpy(&y, b + len, 8);
-        if (x != y) return len + ((size_t)__builtin_ctzll(x ^ y) >> 3);
+        if (x != y) return len + ((size_t)lzr_ctz64(x ^ y) >> 3);
         len += 8;
     }
     while (len < maxlen && a[len] == b[len]) len++;

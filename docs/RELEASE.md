@@ -14,14 +14,14 @@
 
 | Step | What | Status |
 |---|---|---|
-| 1 | Release tooling: wheels workflow, version 1.0.0 in the tree, LICENSE, CHANGELOG, install docs | this change |
-| 2 | Windows: Win32 threads, CLI file handling, MSVC + MinGW builds, Windows wheels and CI | next |
+| 1 | Release tooling: wheels workflow, version 1.0.0 in the tree, LICENSE, CHANGELOG, install docs | done |
+| 2 | Windows: Win32 threads, CLI file handling, MSVC + MinGW builds, Windows wheels, CLI zip and CI | done |
 | 3 | Final benchmark on the release candidate (Silesia, enwik8, custom sets) | after 2 |
 | 4 | Tag `v1.0.0` on main and publish to PyPI | needs the maintainer's go-ahead |
 
 ## Checklist for a release
 
-1. `main` is green: CI (Linux, macOS; Windows from 1.0), Wheels, ClusterFuzzLite.
+1. `main` is green: CI (Linux, macOS, Windows MSVC and MinGW), Wheels, ClusterFuzzLite.
 2. Bump the version in `include/lzr.h` and `docs/lzr.1`; add the CHANGELOG section
    with the date. Open a PR "Release X.Y.Z", merge it.
 3. Check the Wheels run of that PR (or run the workflow manually on main): every
@@ -40,7 +40,7 @@
 
    The Wheels workflow builds everything again, checks the tag matches the sdist
    version, waits for the `pypi` environment approval, uploads to PyPI and creates
-   a draft GitHub release with the wheels and sdist attached.
+   a draft GitHub release with the wheels, the sdist and the Windows CLI zip attached.
 6. Edit the draft release notes (copy the CHANGELOG section), publish the release.
 7. Smoke test: `pip install lzrans==X.Y.Z` in a fresh virtual environment on Linux,
    macOS and Windows; `python -c "import lzrans; assert lzrans.decompress(lzrans.compress(b'x'*99)) == b'x'*99"`.

@@ -67,3 +67,26 @@ def test_cli_decodes_python_frames(sample, threads):
         assert run(["-dc", f"-T{threads}"], stdin=lzrans.compress(d, **kw)) == d
     c = lzrans.Compressor(level=4)
     assert run(["-dc"], stdin=c.compress(d) + c.flush()) == d
+
+
+def test_file_mode_unicode_name_and_metadata(tmp_path, sample):
+    """xz-style file mode: FILE -> FILE.lzr (input removed, mtime kept) and back, with a
+    non-ASCII name and spaces (UTF-8 / UTF-16 file names on Windows)."""
+    _, d = sample
+    p = tmp_path / "été 한글 data.bin"
+    p.write_bytes(d[: 3 << 20])
+    os.utime(p, (1577934240, 1577934240))   # 2020-01-02 03:04 UTC
+    z = tmp_path / (p.name + ".lzr")
+    run(["-6", "-T2", str(p)])
+    assert not p.exists() and z.exists()
+    assert int(z.stat().st_mtime) == 1577934240
+    assert z.read_bytes() == lzrans.compress(d[: 3 << 20], level=6, threads=2)
+    assert run(["-t", str(z)]) == b""
+    assert p.name.encode("utf-8") in run(["-l", str(z)])
+    run(["-d", "-k", str(z)])
+    assert p.read_bytes() == d[: 3 << 20] and z.exists()
+    assert int(p.stat().st_mtime) == 1577934240
+    # refuses to overwrite without -f, overwrites with it
+    assert subprocess.run([CLI, "-d", "-k", str(z)], capture_output=True).returncode == 1
+    run(["-d", "-k", "-f", str(z)])
+    assert p.read_bytes() == d[: 3 << 20]
