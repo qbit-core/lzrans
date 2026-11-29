@@ -77,7 +77,7 @@ def test_c_decoder_parallel(e):
 
 def test_seek_index_vectors():
     feats = {e["file"]: set(e.get("features", ())) for e in MANIFEST}
-    for name in ("seg-l11-type4.lzr", "seg-l3-type5.lzr"):
+    for name in ("seg-l11-type4.lzr", "seg-l3-type5.lzr", "seg-l11-t7.lzr"):
         assert {"reset", "seek_index"} <= feats[name], name
         idx = refdec.read_seek_index(_load({"file": name}))
         assert idx is not None and len(idx[0]) == 3, name
@@ -111,7 +111,9 @@ def test_vectors_cover_the_format():
             "t5.lit.mode0", "t5.lit.mode1", "t5.lit.mode2", "t5.lit.mode3", "t6.ctx.mode0", "t6.ctx.mode1",
             "seq.of.new", "seq.of.rep0", "seq.of.rep1", "seq.of.rep2",
             "t4.lit.plain", "t4.lit.matched", "t4.shortrep", "t4.rep1", "t4.rep2",
-            "t4.slot.direct", "t4.slot.tree", "t4.slot.align", "t4.len.low", "t4.len.mid", "t4.len.high"}
+            "t4.slot.direct", "t4.slot.tree", "t4.slot.align", "t4.len.low", "t4.len.mid", "t4.len.high",
+            "flag.chunked", "block7", "t7.chunk_start", "t7.continuation", "t7.copy.before_chunk", "t7.shortrep",
+            "t7.lit.plain.lit", "t7.lit.plain.alit", "t7.lit.plain.ulit", "t7.lit.matched.alit", "t7.lit.matched.ulit"}
     need |= {"seq.%s.mode%d" % (s, m) for s in ("ll", "ml", "of") for m in (0, 1, 2)}
     assert need <= feats, need - feats
     assert {e["expect"] for e in MANIFEST} == {"ok", "corrupt", "unsupported", "checksum"}

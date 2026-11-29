@@ -169,20 +169,20 @@ def build():
     enc("enc-l6-records", records(BS // 2), "level 6, type 5, repeat offsets 1 and 2", level=6)
     enc("enc-l10-ctx", markov(60000), "level 10, type 6 context literals, new and repeated tables", level=10)
     enc("enc-l11-text", mutated(2 * BS + 77, 7, every=150), "level 11, type 4 over three blocks (model carries over)",
-        level=11)
-    enc("enc-l11-zeros", bytes(BS + 100), "level 11, long rep0 runs (matches split at 273)", level=11)
+        level=11, chunk=0)
+    enc("enc-l11-zeros", bytes(BS + 100), "level 11, long rep0 runs (matches split at 273)", level=11, chunk=0)
     enc("enc-l3-zeros", bytes(300000), "level 3, matches of 2^18 - 2 bytes", level=3)
     enc("enc-x86-l6", x86_like(20000), "x86 filter flag, type 5", level=6, filter="x86")
-    enc("enc-x86-l11", x86_like(20000, 4), "x86 filter flag, type 4", level=11, filter="x86")
+    enc("enc-x86-l11", x86_like(20000, 4), "x86 filter flag, type 4", level=11, filter="x86", chunk=0)
     enc("enc-delta16-l6", samples16(30001), "delta16 filter flag, type 5, odd content length", level=6,
         filter="delta16")
-    enc("enc-delta16-l11", samples16(30000, 6), "delta16 filter flag, type 4", level=11, filter="delta16")
+    enc("enc-delta16-l11", samples16(30000, 6), "delta16 filter flag, type 4", level=11, filter="delta16", chunk=0)
     enc("seg-delta16-l3", (samples16(65536, 7) * 33)[:2 * (1 << 20) + 3], "delta16 filter flag in segment mode (three segments)",
         level=3, filter="delta16", segment=1 << 20)
     enc("enc-wlog18", mutated(BS + BS // 3, 10), "window_log 18 (smallest window)", level=4, window_log=18)
     stream("enc-stream-l5", mutated(BS + 4321, 13), "streaming compressor: no content size in the header", 5)
     stream("enc-stream-l9", markov(30000, 14), "streaming compressor, level 9", 9)
-    stream("enc-wlog26", words(30000, 11) * 2, "window_log 26 (largest window), level 11, streaming", 11)
+    stream("enc-wlog26", words(30000, 11) * 2, "window_log 26 (largest window), level 11, streaming", 11, chunk=0)
 
     # ---- reset points (5.5): two independent encoder frames spliced into
     # one, the second's first block marked as a reset point. Valid only if
@@ -192,8 +192,9 @@ def build():
     for name, lvl, a, b in (("reset-splice-type5", 1, words(5001, 30), mutated(BS + 999, 31)),
                             ("reset-splice-type6", 10, markov(5001, 32), markov(25000, 33)),
                             ("reset-splice-type4", 11, words(5001, 34), mutated(BS + 999, 35))):
-        ba = split_blocks(lzrans.compress(a, level=lvl, window_log=20))
-        bb = split_blocks(lzrans.compress(b, level=lvl, window_log=20))
+        kw = {"chunk": 0} if lvl == 11 else {}
+        ba = split_blocks(lzrans.compress(a, level=lvl, window_log=20, **kw))
+        bb = split_blocks(lzrans.compress(b, level=lvl, window_log=20, **kw))
         t0, r0, p0 = bb[0]
         bb[0] = (t0 | 0x40, r0, p0)
         V.append((name, frame(ba + bb, checksum_of=a + b), "ok",
@@ -209,7 +210,7 @@ def build():
     # blocks that are not a valid index, which decoders ignore
     a = mutated(2 * (1 << 20) + 5000, 40, every=2000)
     enc("seg-l11-type4", a, "segment mode, level 11: three segments (reset points) and a seek index",
-        level=11, segment=1 << 20)
+        level=11, segment=1 << 20, chunk=0)
     enc("seg-l3-type5", a, "segment mode, level 3: three segments and a seek index", level=3, segment=1 << 20)
     good = lzrans.compress(a, level=3, segment=1 << 20)
     h = header_len(good)
@@ -284,12 +285,53 @@ def build():
     # type 4 block from the encoder, then a hand-built type 5 block that
     # uses the repeat offsets the type 4 block left behind
     src = words(3000, 16)
-    t4 = split_blocks(lzrans.compress(src, level=11))
+    t4 = split_blocks(lzrans.compress(src, level=11, chunk=0))
     assert [t for t, _, _ in t4] == [4]
     p = seq5(1, b"", [RLE(0), RLE(18), RLE(0)], b"\x01")   # LL 0, ML 20, rep0
     fr_content = _decode_nocheck(t4[0], (5, 20, p))
     V.append(("hand-type4-then-type5", frame([t4[0], (5, 20, p)], checksum_of=fr_content), "ok",
               "repeat offsets carry over from a type 4 block to a type 5 block", fr_content))
+
+    # ---- block type 7 (1.2, section 7.7): chunks, made with the smallest
+    # chunk size so a few MiB give several chunks
+    MB = 1 << 20
+    t7a = mutated(2 * MB + 300000, 50, every=300)
+    enc("enc-l11-t7-chunks", t7a, "level 11, block type 7: three 1 MiB chunks (starts, continuations, copies "
+        "from before the chunk start)", level=11, chunk=MB)
+    t7b = mutated(BS + 5000, 51, every=200) + noise(BS, 52) + mutated(BS + 7000, 51, every=200)
+    enc("enc-l11-t7-stored", t7b, "level 11, type 7: a stored block closes the chunk, the next block starts one",
+        level=11, chunk=MB)
+    enc("enc-l11-t7-delta16", samples16(40000, 53), "level 11, type 7 with the delta16 filter", level=11,
+        filter="delta16")
+    # chunk 2 repeats keys K (literals) followed once by a copy from chunk 1
+    # (unknown bytes), later by a fresh byte: K is matched, and the literal
+    # after it has a known previous byte but an unknown match byte
+    rnd = random.Random(60)
+    c1 = mutated(MB, 61, every=300)
+    mix = bytearray(c1)
+    while len(mix) < MB + 60000:
+        k = bytes(rnd.getrandbits(8) for _ in range(12))
+        off = rnd.randrange(MB - 100)
+        mix += k + c1[off:off + 40] + words(30, rnd.randrange(1000)) + k + bytes([rnd.getrandbits(8)]) + words(30, 7)
+    enc("enc-l11-t7-mixed", bytes(mix), "level 11, type 7: every literal context kind of 7.7 (known and unknown "
+        "previous and match bytes)", level=11, chunk=MB)
+    stream("enc-stream-l11-t7", mutated(MB + BS, 54, every=250), "streaming compressor, level 11, type 7", 11,
+           chunk=MB)
+    enc("seg-l11-t7", mutated(2 * MB + 5000, 55, every=2000), "segment mode, level 11, type 7: reset points on "
+        "chunk starts, and a seek index", level=11, segment=MB, chunk=MB)
+    # the CHUNKED flag on a frame without type 7 blocks changes nothing
+    g5 = bytearray(lzrans.compress(words(5000, 56), level=6))
+    g5[5] |= 0x10
+    V.append(("hand-chunked-flag-only", bytes(g5), "ok", "CHUNKED flag set, no type 7 block", words(5000, 56)))
+    # repeat offsets carry over from a type 7 block to a type 5 block
+    src7 = words(3000, 57)
+    t7 = split_blocks(lzrans.compress(src7, level=11))
+    assert [t for t, _, _ in t7] == [7]
+    p = seq5(1, b"", [RLE(0), RLE(18), RLE(0)], b"\x01")   # LL 0, ML 20, rep0
+    fr_content = _decode_nocheck(t7[0], (5, 20, p))
+    V.append(("hand-type7-then-type5", frame([t7[0], (5, 20, p)], flags=0x10, checksum_of=fr_content), "ok",
+              "repeat offsets carry over from a type 7 block to a type 5 block (which closes the chunk)",
+              fr_content))
 
     # a 2 GB window in the header (decoders need max_window_log 31 for it)
     c = noise(100, 41)
@@ -312,11 +354,14 @@ def build():
     bad("bad-version4", patch(4, 4), "unsupported", "frame version 4")
     bad("bad-version8", patch(4, 8), "unsupported", "frame version 8 (newer than this spec)")
     bad("bad-flag-encrypted", patch(5, good[5] | 1), "unsupported", "flag bit 0 (encryption, reserved)")
-    bad("bad-flag-bit4", patch(5, good[5] | 0x10), "unsupported", "unknown flag bit 4")
+    bad("bad-flag-bit5", patch(5, good[5] | 0x20), "unsupported", "unknown flag bit 5")
     bad("bad-flag-x86-delta16", patch(5, good[5] | 0x0C), "corrupt", "X86 and DELTA16 flags both set")
     v6 = bytearray(open(os.path.join(OUT, "v6-enc-l1-text.lzr"), "rb").read())
+    v6c = bytearray(v6)
     v6[5] |= 8
     bad("bad-delta16-version6", v6, "unsupported", "DELTA16 flag in a version 6 frame (defined for version 7 only)")
+    v6c[5] |= 0x10
+    bad("bad-chunked-version6", v6c, "unsupported", "CHUNKED flag in a version 6 frame (defined for version 7 only)")
     bad("bad-wlog17", patch(6, 17), "corrupt", "window_log below 18")
     bad("bad-wlog32", patch(6, 32), "corrupt", "window_log above 31")
     bad("bad-reserved", patch(7, 1), "corrupt", "reserved header byte not zero")
@@ -383,6 +428,35 @@ def build():
         "type 4 payload whose first byte is not 0")
     bad("bad-type4-short", frame([(4, t4[0][1], t4[0][2][:-1])], checksum_of=src), "corrupt",
         "type 4 payload one byte short")
+    # type 7 (7.7)
+    t7s = mutated(BS + 20000, 59, every=300)
+    blk7 = split_blocks(lzrans.compress(t7s, level=11))
+    assert len(blk7) == 2 and blk7[0][0] == 7 and blk7[0][2][0] == 1 and blk7[1][2][0] == 0
+
+    def f7(bl, flags=0x10):
+        return frame(bl, flags=flags, checksum_of=t7s)
+
+    def with_payload(i, payload, t=None):
+        bl = list(blk7)
+        bl[i] = (bl[i][0] if t is None else t, bl[i][1], payload)
+        return bl
+
+    p0 = blk7[0][2]
+    bad("bad-t7-noflag", f7(blk7, flags=0), "unsupported", "type 7 block in a frame without the CHUNKED flag")
+    bad("bad-t7-flag2", f7(with_payload(0, b"\x02" + p0[1:])), "corrupt", "type 7 chunk flag 2")
+    bad("bad-t7-first-continuation", f7(with_payload(0, b"\x00" + p0[14:])), "corrupt",
+        "type 7 continuation with no open chunk")
+    bad("bad-t7-state12", f7(with_payload(0, p0[:1] + b"\x0c" + p0[2:])), "corrupt", "type 7 chunk start, state 12")
+    bad("bad-t7-rep-zero", f7(with_payload(0, p0[:10] + b"\0\0\0\0" + p0[14:])), "corrupt",
+        "type 7 chunk start, rep[2] = 0")
+    bad("bad-t7-short-start", f7(with_payload(0, p0[:13])), "corrupt", "type 7 chunk start shorter than 14 bytes")
+    bl = list(blk7)
+    bl.insert(1, (0, 10, noise(10, 58)))
+    bad("bad-t7-continuation-after-stored", frame(bl, flags=0x10, checksum_of=b""), "corrupt",
+        "type 7 continuation after a stored block (which closed the chunk)")
+    bad("bad-t7-continuation-reset", f7(with_payload(1, blk7[1][2], t=0x47)), "corrupt",
+        "type 7 continuation on a reset point (which closes the chunk)")
+    bad("bad-t7-short", f7(with_payload(1, blk7[1][2][:-1])), "corrupt", "type 7 payload one byte short")
     return V
 
 
@@ -403,6 +477,8 @@ def _decode_nocheck(*blks):
             fr.out += p
         elif t == 4:
             refdec.decode_tok_block(p, raw, fr)
+        elif t == 7:
+            refdec.decode_t7_block(p, raw, fr)
         else:
             refdec.decode_seq_block(p, raw, fr, t == 6)
     return bytes(fr.out)
@@ -470,7 +546,7 @@ def main():
         open(path, "wb").write(blob)
         manifest.append(entry)
     with open(mpath, "w") as f:
-        json.dump({"format": "LZR 1.0 (frame version 7; v5-/v6- vectors: legacy versions)",
+        json.dump({"format": "LZR 1.2 (frame version 7; v5-/v6- vectors: legacy versions)",
                    "vectors": manifest}, f, indent=1)
         f.write("\n")
     print(len(manifest), "vectors;", sum(os.path.getsize(os.path.join(OUT, e["file"])) for e in manifest), "bytes")

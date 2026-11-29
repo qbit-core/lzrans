@@ -48,7 +48,8 @@ def test_roundtrip(name, level):
     size, wlog, flags = lzrans.frame_info(comp)
     assert size == len(data)
     assert 18 <= wlog <= 26
-    assert flags == lzrans.FLAG_SIZE
+    # level 11 writes type 7 chunks (format 1.2), flagged CHUNKED
+    assert flags == lzrans.FLAG_SIZE | (lzrans.FLAG_CHUNKED if level >= 11 else 0)
 
 
 def test_large_multi_block():
@@ -356,7 +357,7 @@ def _block_types(blob):
             return types
 
 
-@pytest.mark.parametrize("level,btype", [(0, 5), (1, 5), (6, 5), (7, 5), (8, 5), (10, 5), (11, 4)])
+@pytest.mark.parametrize("level,btype", [(0, 5), (1, 5), (6, 5), (7, 5), (8, 5), (10, 5), (11, 7)])
 def test_block_type_by_level(level, btype):
     blob = lzrans.compress(_text(3 * BS), level=level)
     assert blob[4] == 7                              # format version

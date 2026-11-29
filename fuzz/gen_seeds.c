@@ -105,6 +105,18 @@ int main(int argc, char **argv)
         snprintf(name, sizeof name, "d-seg-l%d.lzr", seglevels[i]);
         put(dir, name, dst, len);
     }
+    /* level 11 type 7 frames with 1 MiB chunks (several chunks), and a type 4 frame */
+    for (int i = 0; i < 2; i++) {
+        gen(src, maxn, 4);
+        lzr_cstream *cs = lzr_cstream_create();
+        lzr_cstream_set(cs, LZR_C_LEVEL, 11);
+        lzr_cstream_set(cs, LZR_C_WINDOW_LOG, 22);
+        lzr_cstream_set(cs, LZR_C_CHUNK, i ? 0 : (int64_t)1 << 20);
+        size_t len = 0;
+        if (lzr_compress_cs(cs, dst, lzr_compress_bound(maxn) * 2, &len, src, maxn)) { fprintf(stderr, "compress failed\n"); exit(1); }
+        lzr_cstream_free(cs);
+        put(dir, i ? "d-l11-type4.lzr" : "d-l11-t7-chunks.lzr", dst, len);
+    }
     /* concatenated frames */
     gen(src, 20000, 2);
     size_t a = frame(dst, lzr_compress_bound(maxn), src, 20000, 3, 0, 0, 1);

@@ -18,6 +18,7 @@ from ._lzrans import (
     FLAG_SIZE,
     FLAG_X86,
     FLAG_DELTA16,
+    FLAG_CHUNKED,
     Compressor,
     Decompressor,
     FORMAT_VERSION,
@@ -32,6 +33,6 @@ from ._lzrans import (
 __all__ = [
     "compress", "decompress", "Compressor", "Decompressor", "crc32", "frame_info",
     "LzransError", "ChecksumError",
-    "BLOCK_SIZE", "FLAG_ENCRYPTED", "FLAG_SIZE", "FLAG_X86", "FLAG_DELTA16", "FORMAT_VERSION",
+    "BLOCK_SIZE", "FLAG_ENCRYPTED", "FLAG_SIZE", "FLAG_X86", "FLAG_DELTA16", "FLAG_CHUNKED", "FORMAT_VERSION",
 ]
 __version__ = "0.4.0.dev0"

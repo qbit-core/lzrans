@@ -114,7 +114,7 @@ int lzr_frame_header(const uint8_t *src, size_t n, int *window_log, uint8_t *fla
     if (src[4] < LZR_VERSION_MIN || src[4] > LZR_VERSION) return LZR_ERR_UNSUPPORTED;
     if (flags) *flags = src[5];
     if (src[5] & ~LZR_KNOWN_FLAGS) return LZR_ERR_UNSUPPORTED;
-    if ((src[5] & LZR_FLAG_DELTA16) && src[4] < 7) return LZR_ERR_UNSUPPORTED;   /* a version 7 flag */
+    if ((src[5] & (LZR_FLAG_DELTA16 | LZR_FLAG_CHUNKED)) && src[4] < 7) return LZR_ERR_UNSUPPORTED;   /* version 7 flags */
     if ((src[5] & (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) == (LZR_FLAG_X86 | LZR_FLAG_DELTA16)) return LZR_ERR_CORRUPT;
     /* window_log: 18..31 (versions 5-6: 18..26) */
     if (src[6] < LZR_WLOG_MIN || src[6] > (src[4] >= 7 ? LZR_WLOG_FMT_MAX : 26) || src[7]) return LZR_ERR_CORRUPT;
@@ -2053,6 +2053,7 @@ static void *t7_thread(void *p)
 static int t7_frame(const uint8_t *src, size_t n, size_t pos, int wlog, int threads, uint8_t *obase, uint64_t total, size_t endpos,
                     int delta, xxh64_state *xs)
 {
+    (void)n;   /* the caller bounded the scan by endpos <= n */
     size_t nb = 0, cb = 0, nu = 0, cu = 0;
     t7blk *blk = NULL;
     t7unit *u = NULL;

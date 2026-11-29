@@ -14,7 +14,7 @@
  *     type 0  stored:      payload = raw_len bytes
  *     type 2  end:         raw_len = 0, payload = low 32 bits of the XXH64
  *                          (seed 0) of all content (u32)
- *     type 4  token coding (level 11): one adaptive range-coded stream of
+ *     type 4  token coding (level 11, chunk=0): one adaptive range-coded stream of
  *                          literal / match tokens (arc.h); its model, state
  *                          and the repeat offsets carry over between blocks
  *     type 7  chunked tokens (level 11, flag CHUNKED, FORMAT 1.2): type 4

@@ -18,9 +18,6 @@
 #include "arc.h"
 
 #include "enc_internal.h"
-#ifdef LZR_XPAR
-#include "xpar.h"
-#endif
 #if defined(__SSE2__) && !defined(LZR_NO_SIMD)
 #include <emmintrin.h>
 #endif
@@ -792,10 +789,6 @@ static size_t encode_tokens(lzr_cctx *c, size_t bs, size_t be, size_t ns, const 
         }
     }
     size_t n = arce_finish(&e, out);
-#ifdef LZR_XPAR
-    x_real += n;
-    x_code(buf, bs, be, c->slid, c->seq_ll, c->seq_ml, c->seq_dist, ns, reps_in);
-#endif
     return n < raw ? n : (size_t)-1;
 }
 

@@ -86,6 +86,17 @@ static int resolve_segment(long long seg, int level, uint64_t *out)
     return 0;
 }
 
+/* chunk (level 11): -1 = default (block type 7, LZR_T7_CHUNK_DEFAULT), 0 =
+ * block type 4 (readable by 1.0/1.1 decoders), else the chunk size. */
+static int check_chunk(long long chunk)
+{
+    if (chunk < -1 || (chunk > 0 && ((uint64_t)chunk < LZR_T7_CHUNK_MIN || (uint64_t)chunk > LZR_T7_CHUNK_MAX))) {
+        PyErr_SetString(PyExc_ValueError, "chunk must be -1 (default), 0 (block type 4) or between 1 MiB and 32 MiB");
+        return -1;
+    }
+    return 0;
+}
+
 static int check_level(int level, int wlog)
 {
     if (level < LZR_LEVEL_MIN || level > LZR_LEVEL_MAX) {
@@ -117,15 +128,15 @@ static int parse_filter(PyObject *f)
 
 static PyObject *py_compress(PyObject *self, PyObject *args, PyObject *kw)
 {
-    static char *kwlist[] = {"data", "level", "window_log", "threads", "filter", "segment", NULL};
+    static char *kwlist[] = {"data", "level", "window_log", "threads", "filter", "segment", "chunk", NULL};
     Py_buffer in;
     int level = 6, wlog = 0, threads = 1;
-    long long segarg = -1;
+    long long segarg = -1, chunk = -1;
     uint64_t seg = 0;
     PyObject *fobj = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "y*|iiiOL:compress", kwlist, &in, &level, &wlog, &threads, &fobj, &segarg)) return NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "y*|iiiOLL:compress", kwlist, &in, &level, &wlog, &threads, &fobj, &segarg, &chunk)) return NULL;
     int filter = parse_filter(fobj);
-    if (filter < 0 || check_level(level, wlog) || check_threads(threads) || resolve_segment(segarg, level, &seg)) { PyBuffer_Release(&in); return NULL; }
+    if (filter < 0 || check_level(level, wlog) || check_threads(threads) || resolve_segment(segarg, level, &seg) || check_chunk(chunk)) { PyBuffer_Release(&in); return NULL; }
     threads = resolve_threads(threads);
 
     lzr_buf out = {0};
@@ -135,7 +146,8 @@ static PyObject *py_compress(PyObject *self, PyObject *args, PyObject *kw)
     if (!c) r = LZR_ERR_NOMEM;
     else {
         lzr_cctx_set_threads(c, threads);
-        r = lzr_cctx_set_filter(c, filter);
+        r = chunk >= 0 ? lzr_cctx_set_chunk(c, (uint64_t)chunk) : LZR_OK;
+        if (!r) r = lzr_cctx_set_filter(c, filter);
         if (!r) r = buf_reserve(&out, (size_t)in.len / 2 + 64);
         if (!r) r = lzr_cctx_write(c, (const uint8_t *)in.buf, (size_t)in.len, &out);
         if (!r) r = lzr_cctx_end(c, &out);
@@ -236,19 +248,20 @@ typedef struct {
 
 static int Compressor_init(CompressorObject *self, PyObject *args, PyObject *kw)
 {
-    static char *kwlist[] = {"level", "window_log", "threads", "filter", "segment", NULL};
+    static char *kwlist[] = {"level", "window_log", "threads", "filter", "segment", "chunk", NULL};
     int level = 6, wlog = 0, threads = 1;
-    long long segarg = -1;
+    long long segarg = -1, chunk = -1;
     uint64_t seg = 0;
     PyObject *fobj = NULL;
-    if (!PyArg_ParseTupleAndKeywords(args, kw, "|iiiOL:Compressor", kwlist, &level, &wlog, &threads, &fobj, &segarg)) return -1;
+    if (!PyArg_ParseTupleAndKeywords(args, kw, "|iiiOLL:Compressor", kwlist, &level, &wlog, &threads, &fobj, &segarg, &chunk)) return -1;
     int filter = parse_filter(fobj);
-    if (filter < 0 || check_level(level, wlog) || check_threads(threads) || resolve_segment(segarg, level, &seg)) return -1;
+    if (filter < 0 || check_level(level, wlog) || check_threads(threads) || resolve_segment(segarg, level, &seg) || check_chunk(chunk)) return -1;
     threads = resolve_threads(threads);
     if (self->c) { lzr_cctx_free(self->c); self->c = NULL; }
     self->c = lzr_cctx_new_seg(level, wlog, -1, seg);
     if (!self->c) { PyErr_NoMemory(); return -1; }
     lzr_cctx_set_threads(self->c, threads);
+    if (chunk >= 0) lzr_cctx_set_chunk(self->c, (uint64_t)chunk);
     if (lzr_cctx_set_filter(self->c, filter)) { PyErr_NoMemory(); return -1; }
     if (!self->lock && !(self->lock = PyThread_allocate_lock())) { PyErr_NoMemory(); return -1; }
     return 0;
@@ -414,16 +427,18 @@ static PyTypeObject DecompressorType = {
 
 static PyMethodDef methods[] = {
     {"compress", (PyCFunction)(void (*)(void))py_compress, METH_VARARGS | METH_KEYWORDS,
-     "compress(data, level=6, window_log=0, threads=1, filter=None, segment=-1) -> bytes\n"
+     "compress(data, level=6, window_log=0, threads=1, filter=None, segment=-1, chunk=-1) -> bytes\n"
      "threads: worker threads (0 = auto, up to 4). Levels 7-11 and segment mode: output is identical for any value.\n"
      "segment: reset interval in bytes for parallel decompression (-1 = level default, 0 = none, >= 1 MiB).\n"
+     "chunk: level 11 only. -1 = default: block type 7 chunks of 16 MiB, which decompress in parallel\n"
+     "(format 1.2); 1 MiB..32 MiB = that chunk size; 0 = block type 4 (format 1.0, one thread).\n"
      "filter: None; \"x86\" for x86/x86-64 machine code (executables, libraries); \"delta16\" for\n"
      "16-bit little-endian samples (images, audio); \"auto\": delta16 when a trial on samples of the\n"
      "input shows a gain, else none."},
     {"decompress", (PyCFunction)(void (*)(void))py_decompress, METH_VARARGS | METH_KEYWORDS,
      "decompress(data, threads=1, max_window_log=27) -> bytes\n"
-     "threads: segments decoded in parallel (0 = auto, up to 4). Frames written with segments\n"
-     "(compress(..., segment=...)) have reset points; others decode on one thread.\n"
+     "threads: decoding threads (0 = auto, up to 4). Level 11 frames (block type 7 chunks) and frames\n"
+     "written with segments decode in parallel; others go through the block pipeline or one thread.\n"
      "max_window_log: frames declaring a larger window are refused."},
     {"crc32", py_crc32, METH_VARARGS, "crc32(data, value=0) -> int (zlib-compatible)"},
     {"frame_info", py_frame_info, METH_O, "frame_info(data) -> (content_size or None, window_log, flags)"},
@@ -448,6 +463,7 @@ PyMODINIT_FUNC PyInit__lzrans(void)
         PyModule_AddIntConstant(m, "FLAG_SIZE", LZR_FLAG_SIZE) < 0 ||
         PyModule_AddIntConstant(m, "FLAG_X86", LZR_FLAG_X86) < 0 ||
         PyModule_AddIntConstant(m, "FLAG_DELTA16", LZR_FLAG_DELTA16) < 0 ||
+        PyModule_AddIntConstant(m, "FLAG_CHUNKED", LZR_FLAG_CHUNKED) < 0 ||
         PyModule_AddIntConstant(m, "BLOCK_SIZE", LZR_BLOCK_SIZE) < 0 ||
         PyModule_AddIntConstant(m, "FORMAT_VERSION", LZR_VERSION) < 0) {
         Py_DECREF(m);
