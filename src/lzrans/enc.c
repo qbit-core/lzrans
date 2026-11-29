@@ -38,7 +38,7 @@
 static const level_params LEVELS[LZR_LEVEL_MAX - LZR_LEVEL_MIN + 1] = {
     /* levels -3 .. -1: single-hash fast finder (window, hash bits, accel) */
     {19, 13, 0, 0, 0, 0, 0, 4, 0}, {20, 14, 0, 0, 0, 0, 0, 2, 0}, {20, 14, 0, 0, 0, 0, 0, 1, 0},
-    {22, 17, 0, 0, 0, 0, 0, 0, 0},   /* level 0: 2 x 2^17 entries (2^16: -1.6% ratio on Silesia, ~6% faster) */
+    {22, 16, 0, 0, 0, 0, 0, 0, 0},   /* level 0: 2 x 2^16 entries (2^17: +1.6% ratio on Silesia, but 1T -10%, 4T -25%) */
     {20, 20, 0, 4, 16, 0, 4, 0, 0}, {21, 21, 1, 8, 24, 0, 4, 0, 0}, {22, 21, 1, 16, 32, 0, 4, 0, 0},
     {22, 22, 1, 32, 48, 0, 5, 0, 0}, {23, 23, 2, 48, 64, 0, 6, 0, 0}, {24, 23, 2, 64, 96, 0, 6, 0, 0},
     /* levels 7-8: row finder + light optimal parsing (lazy = inside-match
