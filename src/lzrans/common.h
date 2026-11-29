@@ -77,14 +77,18 @@ typedef struct {
     uint8_t *p;
     size_t len, cap;
     int fixed;          /* memory not ours (e.g. a Python bytes): never realloc */
+    size_t max;         /* 0, or the most capacity it may grow to (LZR_ERR_DST_SIZE beyond) */
 } lzr_buf;
 
 static inline int buf_reserve(lzr_buf *b, size_t extra)
 {
     if (b->cap - b->len >= extra) return LZR_OK;
     if (b->fixed) return LZR_ERR_CORRUPT;   /* more output than announced */
+    if (extra > SIZE_MAX - b->len) return LZR_ERR_NOMEM;
     size_t need = b->len + extra, cap = b->cap ? b->cap : 4096;
-    while (cap < need) cap *= 2;
+    if (b->max && need > b->max) return LZR_ERR_DST_SIZE;
+    while (cap < need) cap = cap > SIZE_MAX / 2 ? need : cap * 2;
+    if (b->max && cap > b->max) cap = b->max;
     uint8_t *np = (uint8_t *)realloc(b->p, cap);
     if (!np) return LZR_ERR_NOMEM;
     b->p = np;
@@ -94,7 +98,9 @@ static inline int buf_reserve(lzr_buf *b, size_t extra)
 
 static inline int buf_append(lzr_buf *b, const void *src, size_t n)
 {
-    if (buf_reserve(b, n)) return LZR_ERR_NOMEM;
+    if (!n) return LZR_OK;   /* b->p may still be NULL: no pointer arithmetic on it */
+    int r = buf_reserve(b, n);
+    if (r) return r;
     memcpy(b->p + b->len, src, n);
     b->len += n;
     return LZR_OK;

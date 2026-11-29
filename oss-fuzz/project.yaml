@@ -1,0 +1,20 @@
+# Copy oss-fuzz/ to projects/lzrans/ in a fork of github.com/google/oss-fuzz
+# and open a pull request there (docs/FUZZING.md). Fill in primary_contact
+# with the maintainer's e-mail (crash reports go there; it must be tied to
+# a Google account).
+homepage: "https://github.com/qbit-core/lzrans"
+language: c
+primary_contact: "MAINTAINER_EMAIL"
+main_repo: "https://github.com/qbit-core/lzrans"
+file_github_issue: true
+sanitizers:
+  - address
+  - undefined
+  - memory
+fuzzing_engines:
+  - libfuzzer
+  - afl
+  - honggfuzz
+  - centipede
+architectures:
+  - x86_64

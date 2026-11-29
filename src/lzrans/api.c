@@ -14,6 +14,7 @@
 
 #define CS_FEED ((size_t)1 << 20)   /* compressor input piece */
 #define DS_FEED ((size_t)1 << 16)   /* decompressor input piece */
+#define DS_OUT  ((size_t)1 << 20)   /* decompressor output per piece (then drain) */
 
 unsigned lzr_version_number(void) { return LZR_LIB_VERSION_NUMBER; }
 
@@ -303,6 +304,9 @@ int lzr_decompress_stream(lzr_dstream *ds, lzr_outbuf *out, lzr_inbuf *in)
     if (ds->state == ST_IDLE) {
         if (!(ds->d = lzr_dctx_new())) { r = LZR_ERR_NOMEM; goto fail; }
         if ((r = lzr_dctx_set_max_window_log(ds->d, ds->maxw))) goto fail;
+        /* without a limit, 64 KiB of input can expand to ~650 MB of pending
+         * output (256 KiB blocks of ~25 bytes) */
+        lzr_dctx_set_out_limit(ds->d, DS_OUT);
         ds->state = ST_RUN;
     }
     for (;;) {
@@ -313,13 +317,11 @@ int lzr_decompress_stream(lzr_dstream *ds, lzr_outbuf *out, lzr_inbuf *in)
         size_t k = avail < DS_FEED ? avail : DS_FEED, used = 0;
         r = lzr_dctx_write(ds->d, (const uint8_t *)in->src + in->pos, k, &ds->pend, &used);
         if (r < 0) goto fail;
+        in->pos += used;   /* all of k, unless the frame ended or the output limit was hit */
         if (r == 1) {
-            in->pos += used;
             ds->state = ST_DONE;
             lzr_dctx_free(ds->d);
             ds->d = NULL;
-        } else {
-            in->pos += k;
         }
     }
 fail:
@@ -342,6 +344,11 @@ int lzr_decompress_ds(lzr_dstream *ds, void *dst, size_t dst_cap, size_t *dst_le
         out.p = (uint8_t *)dst;
         out.cap = dst_cap;
         out.fixed = 1;
+    } else {
+        /* never hold more than dst_cap bytes of output (plus wildcopy
+         * slack): a frame without a content size could otherwise expand
+         * far beyond what the caller is ready to accept */
+        out.max = dst_cap <= SIZE_MAX - LZR_SLACK ? dst_cap + LZR_SLACK : SIZE_MAX;
     }
     size_t used = 0;
     int r = lzr_decompress_mt((const uint8_t *)src, n, &out, resolve_threads(ds->threads), ds->maxw, &used);

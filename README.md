@@ -36,6 +36,7 @@ assert d.eof
 pip install -e .[test]
 pytest                   # round-trip, streaming and corruption tests
 make -C tests/c run      # C core under ASan/UBSan, incl. mutated-input fuzzing
+make fuzz                # libFuzzer harnesses (clang); see docs/FUZZING.md
 python bench/bench.py    # vs zlib, xz and zstd (pip install zstandard)
 ```
 

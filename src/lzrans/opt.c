@@ -656,6 +656,7 @@ static size_t parse_pass(lzr_cctx *c, opt_state *st, size_t bs, size_t be, size_
         if (seg > OPT_NUM) seg = OPT_NUM;
         uint32_t ll0 = (uint32_t)(p - lit_start);
         const int adaptive = c->adaptive;
+        N[0].state = 0;   /* only priced when adaptive; defined either way (MSan) */
         if (adaptive) {
             shadow_advance(c, st, bs, ns, p);
             tok_prices(st);

@@ -4,6 +4,8 @@
 #   make check            C API tests + CLI / tar round trips (tests/cli/run.sh)
 #   make install          PREFIX=/usr/local, DESTDIR supported
 #   make clean
+#   make fuzz             libFuzzer harnesses in build/fuzz (clang; FUZZ_SAN=address,undefined
+#                         or memory); docs/FUZZING.md
 #
 # The Python extension (setup.py) compiles the same core sources.
 
@@ -99,7 +101,15 @@ uninstall:
 	  $(DESTDIR)$(LIBDIR)/$(SHLIB_LINK) $(DESTDIR)$(INCDIR)/lzr.h $(DESTDIR)$(PKGDIR)/lzr.pc \
 	  $(DESTDIR)$(MANDIR)/man1/lzr.1
 
+# libFuzzer harnesses (fuzz/*.c) and seed corpora, as OSS-Fuzz builds them.
+FUZZ_SAN ?= address,undefined
+FUZZ_OUT ?= build/fuzz
+fuzz:
+	CC=clang CXX=clang++ SANITIZER=$(FUZZ_SAN) \
+	CFLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=$(FUZZ_SAN),fuzzer-no-link -fno-sanitize-recover=all" \
+	LIB_FUZZING_ENGINE=-fsanitize=fuzzer OUT=$(FUZZ_OUT) fuzz/build.sh
+
 clean:
 	rm -rf $(B)
 
-.PHONY: all lib check install uninstall clean
+.PHONY: fuzz all lib check install uninstall clean

@@ -152,7 +152,8 @@ LZR_API int lzr_dstream_reset(lzr_dstream *ds);
  *   0                  progress: call again with more input, or more room
  *                      in out when out->pos == out->size
  *   <0                 LZR_ERR_*; the context must then be reset
- * Memory stays bounded by the frame's window (about 2x 2^window_log). */
+ * Memory stays bounded by the frame's window (about 2x 2^window_log) plus
+ * about 1.3 MiB of buffered output, however much the input expands. */
 LZR_API int lzr_decompress_stream(lzr_dstream *ds, lzr_outbuf *out, lzr_inbuf *in);
 
 /* One-shot: decode exactly one frame that fills src[0..n) into dst with

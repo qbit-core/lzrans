@@ -101,6 +101,12 @@ void lzr_dctx_free(lzr_dctx *d);
  * After the end, *consumed (if given) tells how many bytes of src belonged
  * to the frame. */
 int lzr_dctx_write(lzr_dctx *d, const uint8_t *src, size_t n, lzr_buf *out, size_t *consumed);
+/* Bounded output per write: once a write has appended at least `limit`
+ * bytes to out (0 = no limit, the default), it stops after the current
+ * block and leaves the unprocessed input to the caller: *consumed then
+ * says how many bytes of src were taken (possibly fewer than n), and the
+ * caller passes the rest again. Without consumed, do not set a limit. */
+int lzr_dctx_set_out_limit(lzr_dctx *d, size_t limit);
 /* One-buffer mode: the caller passes this same `out` to every write and
  * leaves it alone until the end. Output is then decoded in place (the
  * output is the history): no copy, no history allocation. Call before the

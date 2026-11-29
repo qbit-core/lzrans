@@ -44,6 +44,7 @@ struct lzr_dctx {
     uint8_t *lits;     /* type 5 literals of the current block */
     code_info ct[OFV_CODES], mt[ML_CODES];
     int max_wlog;      /* memory limit (lzr_dctx_set_max_window_log)       */
+    size_t out_limit;  /* lzr_dctx_set_out_limit(): 0 = none               */
     tok_model tm;      /* block type 4 model, persists across blocks */
     huf_table huf;     /* block type 5 tables, kept for the repeat modes */
     hufc_dtable hufc;  /* block type 6 literal tables (same)              */
@@ -726,7 +727,8 @@ static int step(lzr_dctx *d, lzr_buf *out)
         if (d->content_size >= 0 && (uint64_t)d->content_size != d->total_out) return LZR_ERR_CORRUPT;
         if (d->x86tmp) {
             out_ctx s = {d, out};
-            if (x86_finish(&d->x86, emit_out, &s)) return LZR_ERR_NOMEM;
+            int rr = x86_finish(&d->x86, emit_out, &s);
+            if (rr) return rr < 0 ? rr : LZR_ERR_NOMEM;
         }
         d->ipos += LZR_BLOCK_HDR + comp;
         d->state = ST_DONE;
@@ -736,7 +738,8 @@ static int step(lzr_dctx *d, lzr_buf *out)
 
     if (d->direct) {   /* the output itself is the history: no copy */
         if (out != d->direct) return LZR_ERR_PARAM;
-        if (buf_reserve(out, raw + LZR_SLACK)) return LZR_ERR_NOMEM;
+        int rr = buf_reserve(out, raw + LZR_SLACK);
+        if (rr) return rr;
         d->hist = out->p;
         d->op = out->len;
     } else if (d->op + raw > d->hcap) {   /* make room: keep the last wsize bytes */
@@ -772,13 +775,19 @@ static int step(lzr_dctx *d, lzr_buf *out)
     out_ctx s = {d, out};
     /* history keeps the filtered bytes (matches refer to them) */
     int r = d->x86tmp ? x86_run(&d->x86, dst, raw, 1, d->x86tmp, emit_out, &s) : emit_out(&s, dst, raw);
-    return r ? LZR_ERR_NOMEM : 1;
+    return r ? (r < 0 ? r : LZR_ERR_NOMEM) : 1;
 }
 
 int lzr_dctx_set_max_window_log(lzr_dctx *d, int max_window_log)
 {
     if (d->state != ST_HEADER || max_window_log < LZR_WLOG_MIN || max_window_log > LZR_WLOG_FMT_MAX) return LZR_ERR_PARAM;
     d->max_wlog = max_window_log;
+    return LZR_OK;
+}
+
+int lzr_dctx_set_out_limit(lzr_dctx *d, size_t limit)
+{
+    d->out_limit = limit;
     return LZR_OK;
 }
 
@@ -798,7 +807,12 @@ int lzr_dctx_write(lzr_dctx *d, const uint8_t *src, size_t n, lzr_buf *out, size
     if (n) memset(d->in.p + d->in.len, 0, ARC_SLACK);
 
     int r;
-    while ((r = step(d, out)) == 1) {}
+    size_t out0 = out->len;
+    while ((r = step(d, out)) == 1)
+        if (d->out_limit && out->len - out0 >= d->out_limit) {
+            r = 3;
+            break;
+        }
     if (r < 0) return r;
 
     size_t left = d->in.len - d->ipos;
@@ -807,7 +821,17 @@ int lzr_dctx_write(lzr_dctx *d, const uint8_t *src, size_t n, lzr_buf *out, size
         d->in.len = d->ipos = 0;
         return 1;
     }
-    if (consumed) *consumed = n;
+    if (r == 3) {
+        /* Output limit reached: hand back the unprocessed bytes. At least
+         * one unit was completed, and it covered every byte left over from
+         * earlier calls, so they all come from this call (left <= n). */
+        size_t back = left < n ? left : n;
+        d->in.len -= back;
+        left -= back;
+        if (consumed) *consumed = n - back;
+    } else if (consumed) {
+        *consumed = n;
+    }
     if (d->ipos && (left == 0 || d->ipos >= (1u << 20))) {
         memmove(d->in.p, d->in.p + d->ipos, left);
         d->in.len = left;
@@ -858,7 +882,7 @@ typedef struct {
 static int pdec_segment(lzr_dctx *d, pjob *j, int i, lzr_buf *scratch)
 {
     const pseg *g = &j->seg[i];
-    lzr_buf view = {j->obase, (size_t)g->coff, j->ocap, 1};
+    lzr_buf view = {.p = j->obase, .len = (size_t)g->coff, .cap = j->ocap, .fixed = 1};
     d->state = ST_BLOCKS;
     d->version = j->version;
     d->wsize = (size_t)1 << j->wlog;
@@ -1558,7 +1582,9 @@ static int pipe_decode(const uint8_t *src, size_t n, size_t pos, size_t endpos, 
         pthread_mutex_destroy(&P.mu);
         pthread_cond_destroy(&P.cv_work);
         pthread_cond_destroy(&P.cv_main);
-        if (hash) *hash = xxh64_digest(&P.xs);
+        /* on an error the hashers may have covered blocks that were never
+         * fully decoded: the hash is meaningless then (MSan) */
+        if (hash) *hash = r ? 0 : xxh64_digest(&P.xs);
     }
     free(W);
     lzr_dctx_free(me.d);

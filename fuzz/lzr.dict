@@ -1,0 +1,13 @@
+# LZR 1.0 frame tokens (docs/FORMAT.md)
+magic="LZRN"
+index_magic="LZRX"
+v7="\x07"
+hdr7="LZRN\x07\x00\x16\x00"
+hdr7size="LZRN\x07\x02\x16\x00"
+end="\x02\x00\x00\x00\x00\x04\x00\x00\x00"
+skip="\x80\x00\x00\x00\x00"
+reset5="\x45"
+reset6="\x46"
+reset4="\x44"
+stored="\x00"
+max_block="\x00\x00\x04\x00"
