@@ -45,6 +45,9 @@ struct lzr_cctx {
                               match extension stops there), else 0       */
     uint32_t *head;        /* levels 9-11 (tree): buffer index + 1; levels 1-8 (row
                             * slots): base + buffer index + 1 (see slide()); 0 = empty */
+#ifdef LZR_XPAR
+    size_t xslid;
+#endif
     size_t base;           /* levels 1-8: bytes slid out since the last rebase */
     uint8_t *rtag, *rhead; /* row finder: 8-bit tags (head[] holds the
                             * positions) and each row's newest slot       */

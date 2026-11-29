@@ -18,6 +18,9 @@
 #include "arc.h"
 
 #include "enc_internal.h"
+#ifdef LZR_XPAR
+#include "xpar.h"
+#endif
 #if defined(__SSE2__) && !defined(LZR_NO_SIMD)
 #include <emmintrin.h>
 #endif
@@ -776,6 +779,10 @@ static size_t encode_tokens(lzr_cctx *c, size_t bs, size_t be, size_t ns, const 
         }
     }
     size_t n = arce_finish(&e, out);
+#ifdef LZR_XPAR
+    x_real += n;
+    x_code(buf, bs, be, c->xslid, c->seq_ll, c->seq_ml, c->seq_dist, ns, reps_in);
+#endif
     return n < raw ? n : (size_t)-1;
 }
 
@@ -1079,6 +1086,9 @@ static void slide(lzr_cctx *c)
     if (!delta) return;
     if (c->opt) opt_sync(c);   /* a background gather reads buf */
     memmove(c->buf, c->buf + delta, c->end - delta);
+#ifdef LZR_XPAR
+    c->xslid += delta;
+#endif
     c->pos -= delta;
     c->end -= delta;
     c->ins = c->ins > delta ? c->ins - delta : 0;
