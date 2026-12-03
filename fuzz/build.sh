@@ -46,4 +46,6 @@ cp "$ROOT"/tests/vectors/*.lzr "$SEEDS/"
 for fz in fuzz_decompress fuzz_decompress_stream fuzz_decompress_mt; do
   cp "$ROOT/fuzz/lzr.dict" "$OUT/$fz.dict"
 done
-cp "$ROOT/fuzz/fuzz_roundtrip.options" "$OUT/" 2>/dev/null || true
+for o in "$ROOT"/fuzz/*.options; do
+  if [ -e "$o" ]; then cp "$o" "$OUT/"; fi
+done
