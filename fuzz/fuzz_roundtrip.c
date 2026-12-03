@@ -4,12 +4,14 @@
  *
  * Input layout: 4 parameter bytes, then the content. The content is used
  * as is, or (1 in 16) repeated with small changes up to ~2.5 MiB so that
- * segments, multi-block jobs and long matches are reached.
+ * segments, multi-block jobs and long matches are reached. Levels 9-11
+ * keep at most 96 KiB (RT_SLOW_MAX), so no input runs much over a second
+ * under ASan.
  *   byte 0: level LZR_LEVEL_MIN..LZR_LEVEL_MAX
  *   byte 1: window log (0 = level default, capped to 22 for speed), filter
  *           (bit 7: on; bit 6: delta16, else x86)
  *   byte 2: threads 1..4, segment mode (default / off / 1 MiB), pledged size
- *   byte 3: content expansion; bits 5-6: level 11 chunk size (default,
+ *   byte 3: content expansion; bits 5-6: level 11 chunk mode (default,
  *           1 MiB, 0 = block type 4)
  * Checks: streaming compression with random buffer sizes produces exactly
  * the bytes of one-shot lzr_compress_cs with the same parameters; the
@@ -19,6 +21,7 @@
 #include "fuzz_util.h"
 
 #define RT_MAX_CONTENT ((size_t)5 << 19)   /* 2.5 MiB */
+#define RT_SLOW_MAX ((size_t)96 << 10)     /* levels 9-11: 96 KiB */
 
 static int compress_stream(lzr_cstream *cs, const uint8_t *src, size_t n, uint8_t *dst, size_t cap, size_t *len,
                            uint64_t *s)
@@ -101,8 +104,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         src = fz_dup(body, blen);
         if (!src) return 0;
     }
-    /* the slow levels get less content */
-    if (level >= 9 && n > ((size_t)1 << 20) && !(data[3] & 0x10)) n = (size_t)1 << 20;
+    /* The optimal-parser levels cost 7-14 s per MiB under ASan (two
+     * compressions + four decodes): single corpus inputs ran 7-20 s and the
+     * nightly corpus prune timed out. Keep them small. Their multi-segment and
+     * multi-chunk paths are covered by the unit tests (tests/test_type7.py),
+     * and the decoders of such frames by the decoder harnesses. */
+    if (level >= 9 && n > RT_SLOW_MAX) n = RT_SLOW_MAX;
 
     lzr_cstream *cs = lzr_cstream_create();
     FZ_CHECK(cs);

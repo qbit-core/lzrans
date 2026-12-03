@@ -24,6 +24,7 @@ jobs:
         id: run
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
+          language: c
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fuzz-seconds: 3600
           mode: 'batch'
@@ -40,6 +41,9 @@ jobs:
       - name: Prune corpus
         uses: google/clusterfuzzlite/actions/run_fuzzers@v1
         with:
+          language: c
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: 600
+          # prune gives each of the 4 targets fuzz-seconds / 4 for its corpus
+          # merge; 600 (150 s each) timed out on fuzz_roundtrip (2026-12-03)
+          fuzz-seconds: 2400
           mode: 'prune'
