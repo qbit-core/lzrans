@@ -43,7 +43,10 @@ jobs:
         with:
           language: c
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          # prune gives each of the 4 targets fuzz-seconds / 4 for its corpus
-          # merge; 600 (150 s each) timed out on fuzz_roundtrip (2026-12-03)
+          # prune runs the 4 targets in no fixed order: the first gets
+          # fuzz-seconds / 4 for its corpus merge, later ones what is left.
+          # fuzz_roundtrip must fit in 600 s even when it runs first; it timed
+          # out at 150 s (2026-12-03) and at 600 s (2026-12-13), see
+          # docs/FUZZING.md
           fuzz-seconds: 2400
           mode: 'prune'

@@ -5,8 +5,9 @@
  * Input layout: 4 parameter bytes, then the content. The content is used
  * as is, or (1 in 16) repeated with small changes up to ~2.5 MiB so that
  * segments, multi-block jobs and long matches are reached. Levels 9-11
- * keep at most 96 KiB (RT_SLOW_MAX), so no input runs much over a second
- * under ASan.
+ * keep at most 96 KiB (RT_SLOW_MAX), levels 7-8 at most 1 MiB (RT_MID_MAX),
+ * and content cut into several segments is compressed with one thread, so
+ * no input runs much over a second or two under ASan.
  *   byte 0: level LZR_LEVEL_MIN..LZR_LEVEL_MAX
  *   byte 1: window log (0 = level default, capped to 22 for speed), filter
  *           (bit 7: on; bit 6: delta16, else x86)
@@ -22,6 +23,7 @@
 
 #define RT_MAX_CONTENT ((size_t)5 << 19)   /* 2.5 MiB */
 #define RT_SLOW_MAX ((size_t)96 << 10)     /* levels 9-11: 96 KiB */
+#define RT_MID_MAX ((size_t)1 << 20)       /* levels 7-8: 1 MiB */
 
 static int compress_stream(lzr_cstream *cs, const uint8_t *src, size_t n, uint8_t *dst, size_t cap, size_t *len,
                            uint64_t *s)
@@ -110,6 +112,20 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      * multi-chunk paths are covered by the unit tests (tests/test_type7.py),
      * and the decoders of such frames by the decoder harnesses. */
     if (level >= 9 && n > RT_SLOW_MAX) n = RT_SLOW_MAX;
+    /* Levels 7-8 (row finder + light optimal parsing) cost about 2 s per MiB
+     * under ASan + libFuzzer; expanded inputs ran 3-5 s. */
+    else if (level >= 7 && n > RT_MID_MAX) n = RT_MID_MAX;
+    /* Content cut into several 1 MiB segments with threads > 1 is
+     * compressed by parallel threads, and under libFuzzer's instrumentation
+     * that runs 8-10x slower than one thread doing the same work (plain ASan
+     * builds do not show it). Such corpus inputs ran 10-80 s, the batch run
+     * could not get through the corpus and the nightly prune timed out
+     * again (2026-12-13). Compress them with one thread: the segments are
+     * still cut and checked, and that the output does not depend on the
+     * thread count is tested by tests/test_roundtrip.py
+     * (test_segment_mode_roundtrip_and_parallel_decode). The decoders still
+     * run with several threads below. */
+    if (segment > 0 && n > (size_t)segment) threads = 1;
 
     lzr_cstream *cs = lzr_cstream_create();
     FZ_CHECK(cs);
