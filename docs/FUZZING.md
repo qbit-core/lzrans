@@ -37,9 +37,13 @@ mkdir -p corpus && unzip -o fuzz_decompress_seed_corpus.zip -d corpus
 `$LIB_FUZZING_ENGINE`, `$OUT`), so the same script serves all three setups.
 MemorySanitizer builds define `LZR_NO_ASM` and `LZR_NO_BMI2` (it cannot see
 through inline assembly). Decoded output is capped at 32 MiB per input, and
-the round trip keeps windows at or below 4 MiB and levels 9-11 at or below
-96 KiB of content, to stay fast (about a second per input under ASan; the
-nightly corpus prune runs every input once and must finish in its time budget).
+the round trip keeps windows at or below 4 MiB, levels 9-11 at or below
+96 KiB and levels 7-8 at or below 1 MiB of content, and compresses content
+that segment mode cuts into several segments with one thread (parallel
+segment compression runs 8-10x slower under libFuzzer's instrumentation).
+This keeps it fast: about a second per input under ASan. The nightly corpus
+prune runs every input once and must finish in its time budget, and the
+target that happens to run first gets only `fuzz-seconds / 4`.
 
 ## Continuous fuzzing in GitHub Actions (ClusterFuzzLite)
 
