@@ -5,8 +5,17 @@ Streaming LZ77 compressor with two entropy back ends: a fast one
 CPython native extension.
 
 **Goal:** levels 1-10 match zstd in ratio and speed (level 10: zstd -19);
-level 11 beats xz -9 in ratio; level 0 is a zstd -3 class fast level,
-levels -1..-3 are faster still (zstd -1 class ratio). Streaming throughout.
+level 11 matches xz -9 in ratio and decompresses in parallel without giving up
+ratio; level 0 is a zstd -3 class fast level, levels -1..-3 are faster still
+(zstd -1 class ratio). Streaming throughout.
+
+**Level 11 vs xz** (1.0.0, 4-vCPU VM, CLI, Dec 2026): the ratio is xz -9 class,
+not ahead of it. Silesia as one tar: +0.9% vs xz -9, +0.2% vs xz -9e; enwik8:
+-0.3% vs xz -9. 4-thread decompression is 3.3-3.7x xz -9 (262-311 MB/s). xz
+reaches that speed only when split into 16 MiB blocks, which costs it 2.6%
+(Silesia) to 6.9% (enwik8) in ratio; level 11's 16 MiB chunks cost 0.1-0.6%.
+The price is memory: 4-thread decompression uses 214-368 MB (xz: 66 MB).
+
 Status: 1.0.0 release candidate, frame format LZR 1.2 (see Roadmap, CHANGELOG.md).
 Levels 7-11 were renumbered in v0.14: the old levels 7, 8, 9 are now 9, 10, 11.
 
